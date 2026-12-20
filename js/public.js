@@ -1,0 +1,935 @@
+import {
+  CATEGORIES,
+  CATEGORY_IDS,
+  categoryLabel,
+  cleanLine,
+  formatNumber,
+  isAllowedMapEmbed,
+  isAllowedMapLink,
+  looksLikeSecretKey,
+  modeLabel,
+  normalizeContent,
+  normalizePhotoRow,
+  resolvePhotoUrl,
+  telHref,
+  toParagraphs,
+  validateContent,
+  whatsAppHref,
+} from "./schema.js";
+import { demoContent, demoPhotos } from "./demo.js";
+import { icon } from "./icons.js";
+import {
+  announce,
+  debounce,
+  el,
+  focusWithoutScroll,
+  lockScroll,
+  prefersReducedMotion,
+  setChildren,
+} from "./dom.js";
+
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+
+const state = {
+  config: { supabaseUrl: "", supabaseKey: "", demo: true },
+  content: null,
+  photos: [],
+  filtered: [],
+  category: "all",
+  galleryIndex: 0,
+  lightboxIndex: 0,
+  lightboxTrigger: null,
+  swipe: null,
+  isDemo: false,
+  hasWhatsApp: false,
+};
+let scrollFrame = 0;
+const mobileHeroQuery = window.matchMedia("(max-width: 719px)");
+const quietFloatingSections = new Set();
+
+function readConfig() {
+  const raw = globalThis.__CASA_CONFIG__;
+  if (!raw || typeof raw !== "object") return { invalid: true, supabaseUrl: "", supabaseKey: "", demo: false };
+  const supabaseUrl = typeof raw.supabaseUrl === "string" ? raw.supabaseUrl.trim() : "";
+  const supabaseKey = typeof raw.supabaseKey === "string" ? raw.supabaseKey.trim() : "";
+  if (looksLikeSecretKey(supabaseKey)) {
+    return { invalid: true, supabaseUrl: "", supabaseKey: "", demo: false };
+  }
+  if (!supabaseUrl && !supabaseKey) return { supabaseUrl: "", supabaseKey: "", demo: true };
+  if (!supabaseUrl || !supabaseKey) return { invalid: true, supabaseUrl: "", supabaseKey: "", demo: false };
+  try {
+    const url = new URL(supabaseUrl);
+    if (url.protocol !== "https:" || !url.hostname.endsWith(".supabase.co") || url.username || url.password) {
+      return { invalid: true, supabaseUrl: "", supabaseKey: "", demo: false };
+    }
+  } catch {
+    return { invalid: true, supabaseUrl: "", supabaseKey: "", demo: false };
+  }
+  return { supabaseUrl, supabaseKey, demo: false };
+}
+
+function initIcons() {
+  for (const slot of $$("[data-icon]")) {
+    if (slot.childElementCount > 0) continue;
+    slot.append(icon(slot.dataset.icon, { size: slot.dataset.iconSize ? Number(slot.dataset.iconSize) : 20 }));
+  }
+}
+
+function createReader(config) {
+  const library = globalThis.supabase;
+  if (!library || typeof library.createClient !== "function") {
+    throw Object.assign(new Error("Supabase no está disponible."), { code: "library" });
+  }
+  return library.createClient(config.supabaseUrl, config.supabaseKey, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+  });
+}
+
+function sortPhotos(photos) {
+  return photos.slice().sort((a, b) => a.sort_order - b.sort_order || String(a.created_at).localeCompare(String(b.created_at)));
+}
+
+async function loadModel(config) {
+  if (config.demo) {
+    return {
+      kind: "ready",
+      isDemo: true,
+      content: normalizeContent(structuredClone(demoContent)),
+      photos: sortPhotos(demoPhotos.map((row) => normalizePhotoRow(row, { forPublic: true })).filter(Boolean)),
+    };
+  }
+
+  const client = createReader(config);
+  const [contentResult, photosResult] = await Promise.all([
+    client.from("site_content").select("content,version").eq("id", 1).maybeSingle(),
+    client
+      .from("photos")
+      .select("id,storage_path,category,title,description,sort_order,created_at")
+      .order("sort_order", { ascending: true })
+      .order("created_at", { ascending: true }),
+  ]);
+  if (contentResult.error || photosResult.error) {
+    throw Object.assign(new Error("No se pudo consultar Supabase."), { code: "data" });
+  }
+  if (!contentResult.data) return { kind: "empty" };
+
+  const content = normalizeContent(contentResult.data.content);
+  if (validateContent(content).length > 0) return { kind: "empty" };
+  const photos = sortPhotos(
+    (photosResult.data ?? []).map((row) => normalizePhotoRow(row, { forPublic: true })).filter(Boolean),
+  );
+  return { kind: "ready", content, photos, isDemo: content.meta.isDemo === true };
+}
+
+function showState(kind) {
+  $("#page-loader").hidden = true;
+  $("#contenido").hidden = true;
+  $("#site-footer").hidden = true;
+  $("#whatsapp-float").hidden = true;
+  $("#demo-banner").hidden = true;
+  $("#empty-state").hidden = kind !== "empty";
+  $("#fatal-state").hidden = kind !== "fatal";
+  document.documentElement.classList.remove("is-locked");
+}
+
+function showSite() {
+  $("#page-loader").hidden = true;
+  $("#empty-state").hidden = true;
+  $("#fatal-state").hidden = true;
+  $("#contenido").hidden = false;
+  $("#site-footer").hidden = false;
+  document.body.dataset.ready = "true";
+}
+
+function setBrand(content) {
+  const name = content.brand.name || "Casa Los Talas";
+  const tagline = content.brand.tagline || "Alquiler temporario";
+  for (const node of $$("[data-brand-name]")) node.textContent = name;
+  for (const node of $$("[data-brand-tagline]")) node.textContent = tagline;
+  document.title = content.brand.tagline ? `${name} · ${tagline}` : name;
+  const description = content.hero.description || content.about.body || "";
+  const meta = $('meta[name="description"]');
+  if (meta) meta.setAttribute("content", cleanLine(description, 160));
+  const ogTitle = $('meta[property="og:title"]');
+  if (ogTitle) ogTitle.setAttribute("content", document.title);
+  const ogDescription = $('meta[property="og:description"]');
+  if (ogDescription) ogDescription.setAttribute("content", cleanLine(description, 180));
+  const loaderBrand = $(".page-loader__brand");
+  if (loaderBrand) loaderBrand.textContent = name;
+}
+
+function renderFacts(content) {
+  const f = content.facts;
+  const facts = [
+    { key: "bedrooms", icon: "bed", value: formatNumber(f.bedrooms), label: f.bedrooms === 1 ? "Dormitorio" : "Dormitorios" },
+    { key: "bathrooms", icon: "bath", value: formatNumber(f.bathrooms), label: f.bathrooms === 1 ? "Baño" : "Baños" },
+    { key: "rooms", icon: "home", value: formatNumber(f.rooms), label: f.rooms === 1 ? "Ambiente" : "Ambientes" },
+    { key: "parking", icon: "car", value: formatNumber(f.parking), label: f.parking === 1 ? "Cochera" : "Cocheras" },
+    { key: "areaM2", icon: "ruler", value: `${formatNumber(f.areaM2)} m²`, label: "Superficie" },
+  ];
+  setChildren(
+    $("#facts"),
+    ...facts.map((fact) =>
+      el(
+        "div",
+        { class: "fact" },
+        el("dt", { class: "fact__label", text: fact.label }),
+        el("dd", { class: "fact__value" }, icon(fact.icon, { size: 24 }), el("span", { text: fact.value })),
+      ),
+    ),
+  );
+  $("#facts-band").hidden = false;
+}
+
+function syncHeroCover() {
+  const hero = $(".hero");
+  const cover = state.photos[0];
+  const coverUrl = cover ? (mobileHeroQuery.matches && cover.mobileDemoUrl ? cover.mobileDemoUrl : resolvePhotoUrl(cover, state.config)) : "";
+  const heroImage = $("#hero-image");
+  if (cover && coverUrl) {
+    if (heroImage.getAttribute("src") !== coverUrl) heroImage.src = coverUrl;
+    heroImage.alt = cover.title;
+    heroImage.hidden = false;
+    hero.dataset.cover = "ready";
+  } else {
+    heroImage.removeAttribute("src");
+    heroImage.alt = "Fachada de la casa";
+    heroImage.hidden = true;
+    hero.dataset.cover = "missing";
+  }
+}
+
+function renderHero(content) {
+  syncHeroCover();
+  $("#hero-title").textContent = content.hero.title;
+  $("#hero-zone").textContent = content.hero.zone;
+  const description = $("#hero-description");
+  description.textContent = content.hero.description;
+  description.hidden = !content.hero.description;
+
+  const price = $("#hero-price");
+  setChildren(price);
+  if (content.hero.priceVisible && content.hero.priceAmount) {
+    price.append(el("strong", { text: content.hero.priceAmount }));
+    if (content.hero.pricePeriod) price.append(el("span", { text: ` · ${content.hero.pricePeriod}` }));
+    if (content.hero.priceNote) price.append(el("span", { text: ` · ${content.hero.priceNote}` }));
+    price.hidden = false;
+  } else {
+    price.hidden = true;
+  }
+}
+
+function renderAbout(content) {
+  $("#about-title").textContent = content.about.title;
+  setChildren(
+    $("#about-body"),
+    ...toParagraphs(content.about.body).map((paragraph) => el("p", { text: paragraph })),
+  );
+}
+
+function renderGallerySection(content) {
+  $("#gallery-title").textContent = content.gallery.title;
+  const intro = $("#gallery-intro");
+  intro.textContent = content.gallery.intro;
+  intro.hidden = !content.gallery.intro;
+
+  const counts = new Map([["all", state.photos.length]]);
+  for (const category of CATEGORIES) {
+    counts.set(category.id, state.photos.filter((photo) => photo.category === category.id).length);
+  }
+  const buttons = [
+    el("button", { class: "filter", type: "button", dataset: { category: "all" }, "aria-pressed": "true" },
+      "Todos",
+      el("span", { class: "filter__count", text: String(counts.get("all")) }),
+    ),
+    ...CATEGORIES.map((category) =>
+      el("button", { class: "filter", type: "button", dataset: { category: category.id }, "aria-pressed": "false" },
+        category.label,
+        el("span", { class: "filter__count", text: String(counts.get(category.id)) }),
+      ),
+    ),
+  ];
+  setChildren($("#gallery-filters"), ...buttons);
+}
+
+function photoCard(photo) {
+  const url = resolvePhotoUrl(photo, state.config);
+  const image = el("img", {
+    class: "photo-card__image",
+    src: url,
+    alt: `${photo.title}. ${photo.description}`,
+    loading: "lazy",
+    decoding: "async",
+    width: "1600",
+    height: "1200",
+  });
+  image.addEventListener("error", () => image.classList.add("is-broken"), { once: true });
+  const media = el(
+    "button",
+    {
+      class: "photo-card__media",
+      type: "button",
+      dataset: { photoId: photo.id },
+      "aria-label": `Ampliar foto: ${photo.title}`,
+    },
+    image,
+    el("span", { class: "photo-card__expand", "aria-hidden": "true" }, icon("expand", { size: 18 })),
+  );
+  return el(
+    "li",
+    { class: "photo-card" },
+    media,
+    el(
+      "div",
+      { class: "photo-card__copy" },
+      el("p", { class: "photo-card__category", text: categoryLabel(photo.category) }),
+      el("h3", { class: "photo-card__title", text: photo.title }),
+      el("p", { class: "photo-card__description", text: photo.description }),
+    ),
+  );
+}
+
+function renderGallery() {
+  const filtered = state.category === "all" ? state.photos : state.photos.filter((photo) => photo.category === state.category);
+  state.filtered = filtered;
+  state.galleryIndex = 0;
+  state.lightboxIndex = 0;
+
+  const track = $("#gallery-track");
+  const viewport = $("#gallery-viewport");
+  const empty = $("#gallery-empty");
+  setChildren(track, ...filtered.map(photoCard));
+
+  for (const button of $$(".filter", $("#gallery-filters"))) {
+    const category = button.dataset.category;
+    const count = category === "all" ? state.photos.length : state.photos.filter((photo) => photo.category === category).length;
+    button.setAttribute("aria-pressed", String(category === state.category));
+    button.disabled = count === 0;
+  }
+
+  if (filtered.length === 0) {
+    viewport.hidden = true;
+    empty.hidden = false;
+    const hasAny = state.photos.length > 0;
+    setChildren(
+      empty,
+      el("span", { class: "gallery-empty__icon" }, icon("image", { size: 28 })),
+      el("h3", { text: hasAny ? "Todavía no hay fotos en esta sección." : "La galería se está preparando." }),
+      el(
+        "p",
+        {
+          text: hasAny
+            ? "Probá con otro ambiente o volvé a ver todas las fotos de la casa."
+            : "Muy pronto vas a poder recorrer cada rincón desde acá.",
+        },
+      ),
+    );
+    if (hasAny) {
+      empty.append(
+        el(
+          "button",
+          { class: "button button--outline button--sm", type: "button", dataset: { showAll: "true" } },
+          "Ver todos los ambientes",
+        ),
+      );
+    }
+  } else {
+    viewport.hidden = false;
+    empty.hidden = true;
+    setChildren(empty);
+    viewport.scrollLeft = 0;
+  }
+
+  $("#gallery-status").textContent = filtered.length ? `1 / ${filtered.length}` : "0 fotos";
+  window.requestAnimationFrame(updateGalleryControls);
+}
+
+function setGalleryFilter(category) {
+  if (category !== "all" && !CATEGORY_IDS.includes(category)) return;
+  state.category = category;
+  renderGallery();
+}
+
+function updateGalleryControls() {
+  const viewport = $("#gallery-viewport");
+  const prev = $("#gallery-prev");
+  const next = $("#gallery-next");
+  const status = $("#gallery-status");
+  const count = state.filtered.length;
+  if (!count) {
+    prev.disabled = true;
+    next.disabled = true;
+    if (status) status.textContent = "0 fotos";
+    return;
+  }
+  const atStart = viewport.scrollLeft <= 2;
+  const atEnd = viewport.scrollLeft + viewport.clientWidth >= viewport.scrollWidth - 2;
+  prev.disabled = atStart;
+  next.disabled = atEnd;
+  status.textContent = `${Math.min(count, state.galleryIndex + 1)} / ${count}`;
+}
+
+function onGalleryScroll() {
+  if (scrollFrame) return;
+  scrollFrame = window.requestAnimationFrame(() => {
+    scrollFrame = 0;
+    const viewport = $("#gallery-viewport");
+    const cards = $$(".photo-card", $("#gallery-track"));
+    if (!cards.length) return;
+    const gap = Number.parseFloat(getComputedStyle($("#gallery-track")).columnGap) || 0;
+    const step = cards[0].getBoundingClientRect().width + gap;
+    const index = Math.max(0, Math.min(cards.length - 1, Math.round(viewport.scrollLeft / Math.max(step, 1))));
+    state.galleryIndex = index;
+    updateGalleryControls();
+  });
+}
+
+function scrollGallery(direction) {
+  const viewport = $("#gallery-viewport");
+  const card = $(".photo-card", $("#gallery-track"));
+  if (!card) return;
+  const gap = Number.parseFloat(getComputedStyle($("#gallery-track")).columnGap) || 0;
+  viewport.scrollBy({
+    left: direction * (card.getBoundingClientRect().width + gap),
+    behavior: prefersReducedMotion() ? "auto" : "smooth",
+  });
+}
+
+function renderModeIcons(mode) {
+  const wrap = el("span", { class: "ac-row__modes", "aria-hidden": "true" });
+  if (mode === "frio-calor" || mode === "frio") wrap.append(icon("snow", { size: 16 }));
+  if (mode === "frio-calor" || mode === "calor") wrap.append(icon("sun", { size: 16 }));
+  return wrap;
+}
+
+function renderEquipment(content) {
+  $("#equipment-title").textContent = content.equipment.title;
+  const intro = $("#equipment-intro");
+  intro.textContent = content.equipment.intro;
+  intro.hidden = !content.equipment.intro;
+  const eq = content.equipment;
+  const root = $("#equipment-content");
+  setChildren(root);
+
+  const structured = [];
+  if (eq.airConditioners.length) {
+    const total = eq.airConditioners.reduce((sum, item) => sum + item.frigorias, 0);
+    const panel = el(
+      "section",
+      { class: "equip-panel", "aria-labelledby": "ac-title" },
+      el(
+        "header",
+        { class: "equip-panel__head" },
+        el("h3", { id: "ac-title", class: "equip-panel__title", text: "Aires acondicionados" }),
+        el("p", {
+          class: "equip-panel__summary",
+          text: `${eq.airConditioners.length} ${eq.airConditioners.length === 1 ? "equipo" : "equipos"} · ${formatNumber(total)} frigorías`,
+        }),
+      ),
+      el(
+        "ul",
+        { class: "ac-list" },
+        ...eq.airConditioners.map((item) =>
+          el(
+            "li",
+            { class: "ac-row" },
+            el("span", { class: "ac-row__space", text: item.space }),
+            el("span", { class: "ac-row__capacity", text: `${formatNumber(item.frigorias)} frigorías` }),
+            el(
+              "span",
+              { class: "ac-row__mode" },
+              renderModeIcons(item.mode),
+              el("span", { text: modeLabel(item.mode) }),
+            ),
+          ),
+        ),
+      ),
+    );
+    structured.push(panel);
+  }
+
+  if (eq.bathrooms.length) {
+    const panel = el(
+      "section",
+      { class: "equip-panel", "aria-labelledby": "baths-title" },
+      el(
+        "header",
+        { class: "equip-panel__head" },
+        el("h3", { id: "baths-title", class: "equip-panel__title", text: "Baños" }),
+        el("p", {
+          class: "equip-panel__summary",
+          text: `${eq.bathrooms.length} ${eq.bathrooms.length === 1 ? "baño" : "baños"}`,
+        }),
+      ),
+      el(
+        "ul",
+        { class: "bath-list" },
+        ...eq.bathrooms.map((item) =>
+          el(
+            "li",
+            { class: "bath-row" },
+            el(
+              "div",
+              { class: "bath-row__head" },
+              el("span", { class: "bath-row__name", text: item.name }),
+              item.enSuite
+                ? el("span", { class: "bath-row__suite" }, icon("check", { size: 14 }), "En suite")
+                : null,
+            ),
+            el(
+              "div",
+              { class: "bath-row__meta" },
+              el("span", {}, el("strong", { text: "Tipo de ducha" }), item.shower),
+              el("span", {}, el("strong", { text: "Agua caliente" }), item.hotWater),
+            ),
+          ),
+        ),
+      ),
+    );
+    structured.push(panel);
+  }
+
+  if (structured.length) {
+    root.append(
+      el(
+        "div",
+        { class: `equipment__structured${structured.length === 1 ? " equipment__structured--single" : ""}` },
+        ...structured,
+      ),
+    );
+  }
+
+  const groups = [
+    ["heating", "Calefacción"],
+    ["kitchen", "Cocina"],
+    ["extras", "Extras"],
+  ]
+    .map(([key, label]) => ({ label, items: eq[key] }))
+    .filter((group) => group.items.length > 0);
+
+  if (groups.length) {
+    root.append(
+      el(
+        "div",
+        { class: "equipment__lists" },
+        ...groups.map((group) =>
+          el(
+            "section",
+            { class: "equip-list", "aria-label": group.label },
+            el("h3", { class: "equip-list__title", text: group.label }),
+            el(
+              "ul",
+              { class: "equip-list__items" },
+              ...group.items.map((item) =>
+                el(
+                  "li",
+                  { class: "equip-list__item" },
+                  el("strong", { text: item.title }),
+                  item.detail ? el("p", { text: item.detail }) : null,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+function renderLocation(content) {
+  $("#location-title").textContent = content.location.title;
+  const intro = $("#location-intro");
+  intro.textContent = content.location.intro;
+  intro.hidden = !content.location.intro;
+
+  setChildren(
+    $("#nearby-list"),
+    ...content.location.nearby.map((place) =>
+      el(
+        "li",
+        { class: "nearby__item" },
+        el("span", { class: "nearby__icon", "aria-hidden": "true" }, icon("pin", { size: 17 })),
+        el(
+          "div",
+          {},
+          el("span", { class: "nearby__name", text: place.name }),
+          place.detail ? el("span", { class: "nearby__detail", text: place.detail }) : null,
+        ),
+      ),
+    ),
+  );
+
+  const link = $("#map-link");
+  if (content.location.mapLink && isAllowedMapLink(content.location.mapLink)) {
+    link.href = content.location.mapLink;
+    link.hidden = false;
+  } else {
+    link.removeAttribute("href");
+    link.hidden = true;
+  }
+
+  const map = $("#map-embed");
+  setChildren(map);
+  if (content.location.mapEmbedUrl && isAllowedMapEmbed(content.location.mapEmbedUrl)) {
+    const frame = el("iframe", {
+      title: "Mapa de ubicación de la casa",
+      src: content.location.mapEmbedUrl,
+      loading: "lazy",
+      allowfullscreen: true,
+      referrerpolicy: "no-referrer-when-downgrade",
+    });
+    map.append(frame);
+  } else {
+    map.append(
+      el(
+        "div",
+        { class: "map-fallback" },
+        el("span", { class: "map-fallback__icon" }, icon("pin", { size: 24 })),
+        el("p", { text: "El mapa se agrega desde el panel privado con un enlace de Google Maps." }),
+      ),
+    );
+  }
+}
+
+function setupContactLinks(content) {
+  const { contact } = content;
+  const phone = contact.phone;
+  const tel = telHref(phone);
+  const wa = whatsAppHref(contact.whatsapp, contact.whatsappMessage);
+  state.hasWhatsApp = Boolean(wa);
+
+  const phoneDisplay = $("#contact-phone-display");
+  phoneDisplay.textContent = phone || (wa ? "Atención por WhatsApp" : "");
+  phoneDisplay.hidden = !phone && !wa;
+  $("#contact-unavailable").hidden = Boolean(phone || wa);
+
+  const call = $("#contact-call");
+  call.hidden = !tel;
+  if (tel) call.href = tel;
+  else call.removeAttribute("href");
+
+  const copy = $("#contact-copy");
+  copy.hidden = !phone;
+
+  for (const cta of $$("[data-whatsapp-cta]")) {
+    if (wa) {
+      cta.hidden = false;
+      if (state.isDemo) {
+        cta.setAttribute("href", "#contacto");
+        cta.removeAttribute("target");
+        cta.removeAttribute("rel");
+      } else {
+        cta.setAttribute("href", wa);
+        cta.setAttribute("target", "_blank");
+        cta.setAttribute("rel", "noopener noreferrer");
+      }
+    } else {
+      cta.hidden = true;
+      cta.removeAttribute("href");
+    }
+  }
+  syncFloatingVisibility();
+}
+
+function syncFloatingVisibility() {
+  const floating = $("#whatsapp-float");
+  if (!floating) return;
+  floating.hidden = !state.hasWhatsApp || quietFloatingSections.size > 0;
+}
+
+function bindFloatingVisibility() {
+  if (!("IntersectionObserver" in window)) return;
+  const observer = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) quietFloatingSections.add(entry.target.id);
+        else quietFloatingSections.delete(entry.target.id);
+      }
+      syncFloatingVisibility();
+    },
+    { rootMargin: "0px 0px -12% 0px", threshold: 0.04 },
+  );
+  for (const id of ["inicio", "galeria", "entorno", "contacto"]) {
+    const section = document.getElementById(id);
+    if (section) observer.observe(section);
+  }
+}
+
+function renderContact(content) {
+  $("#contact-title").textContent = content.contact.title;
+  const intro = $("#contact-intro");
+  intro.textContent = content.contact.intro;
+  intro.hidden = !content.contact.intro;
+  setupContactLinks(content);
+}
+
+function renderPage(model) {
+  state.content = model.content;
+  state.photos = model.photos;
+  state.isDemo = model.isDemo || model.content.meta.isDemo;
+  state.category = "all";
+  $("#demo-banner").hidden = !state.isDemo;
+  setBrand(model.content);
+  renderHero(model.content);
+  renderFacts(model.content);
+  renderAbout(model.content);
+  renderGallerySection(model.content);
+  renderGallery();
+  renderEquipment(model.content);
+  renderLocation(model.content);
+  renderContact(model.content);
+  $("#footer-year").textContent = String(new Date().getFullYear());
+}
+
+/* ---------- Visor de fotos ---------- */
+
+function renderLightbox({ animate = false } = {}) {
+  const photo = state.filtered[state.lightboxIndex];
+  if (!photo) return;
+  const image = $("#lightbox-image");
+  const error = $("#lightbox-error");
+  const url = resolvePhotoUrl(photo, state.config);
+  error.hidden = true;
+  image.hidden = false;
+  image.classList.remove("is-broken");
+  if (image.src !== new URL(url, document.baseURI).href) image.src = url;
+  image.alt = `${photo.title}. ${photo.description}`;
+  $("#lightbox-count").textContent = `${state.lightboxIndex + 1} / ${state.filtered.length}`;
+  $("#lightbox-category").textContent = categoryLabel(photo.category);
+  $("#lightbox-title").textContent = photo.title;
+  $("#lightbox-description").textContent = photo.description;
+
+  const multiple = state.filtered.length > 1;
+  $("#lightbox-prev").disabled = !multiple;
+  $("#lightbox-next").disabled = !multiple;
+  if (animate && !prefersReducedMotion()) {
+    image.animate([{ opacity: 0.2, transform: "scale(0.994)" }, { opacity: 1, transform: "scale(1)" }], {
+      duration: 240,
+      easing: "cubic-bezier(0.16, 1, 0.3, 1)",
+    });
+  }
+}
+
+function openLightbox(index) {
+  if (!state.filtered.length) return;
+  const length = state.filtered.length;
+  state.lightboxIndex = ((Number(index) % length) + length) % length;
+  state.lightboxTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  renderLightbox();
+  const dialog = $("#lightbox");
+  if (!dialog.open) dialog.showModal();
+  lockScroll(true);
+}
+
+function closeLightbox() {
+  const dialog = $("#lightbox");
+  if (dialog.open) dialog.close();
+}
+
+function stepLightbox(direction) {
+  const length = state.filtered.length;
+  if (length < 2) return;
+  state.lightboxIndex = (state.lightboxIndex + direction + length) % length;
+  renderLightbox({ animate: true });
+}
+
+function bindLightbox() {
+  const dialog = $("#lightbox");
+  const stage = $("#lightbox-stage");
+  const image = $("#lightbox-image");
+  const error = $("#lightbox-error");
+
+  $("#gallery-track").addEventListener("click", (event) => {
+    const trigger = event.target instanceof Element ? event.target.closest("[data-photo-id]") : null;
+    if (!trigger) return;
+    const index = state.filtered.findIndex((photo) => photo.id === trigger.dataset.photoId);
+    if (index >= 0) openLightbox(index);
+  });
+
+  $("#lightbox-prev").addEventListener("click", () => stepLightbox(-1));
+  $("#lightbox-next").addEventListener("click", () => stepLightbox(1));
+  $("#lightbox-close").addEventListener("click", closeLightbox);
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) closeLightbox();
+  });
+  dialog.addEventListener("close", () => {
+    lockScroll(false);
+    image.removeAttribute("src");
+    if (state.lightboxTrigger instanceof HTMLElement) focusWithoutScroll(state.lightboxTrigger);
+    state.lightboxTrigger = null;
+  });
+  dialog.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      stepLightbox(-1);
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      stepLightbox(1);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      state.lightboxIndex = 0;
+      renderLightbox({ animate: true });
+    } else if (event.key === "End") {
+      event.preventDefault();
+      state.lightboxIndex = state.filtered.length - 1;
+      renderLightbox({ animate: true });
+    }
+  });
+
+  image.addEventListener("load", () => {
+    image.hidden = false;
+    error.hidden = true;
+  });
+  image.addEventListener("error", () => {
+    image.hidden = true;
+    error.hidden = false;
+  });
+
+  stage.addEventListener("pointerdown", (event) => {
+    if (!event.isPrimary) return;
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    state.swipe = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    try {
+      stage.setPointerCapture(event.pointerId);
+    } catch {
+      // captura opcional: el gesto sigue funcionando dentro del escenario
+    }
+  });
+  stage.addEventListener("pointerup", (event) => {
+    if (!state.swipe || state.swipe.id !== event.pointerId) return;
+    const dx = event.clientX - state.swipe.x;
+    const dy = event.clientY - state.swipe.y;
+    state.swipe = null;
+    try {
+      stage.releasePointerCapture(event.pointerId);
+    } catch {
+      // sin captura previa
+    }
+    if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.15) stepLightbox(dx < 0 ? 1 : -1);
+  });
+  stage.addEventListener("pointercancel", () => {
+    state.swipe = null;
+  });
+  stage.addEventListener("dragstart", (event) => event.preventDefault());
+}
+
+/* ---------- Menú móvil ---------- */
+
+function bindMenu() {
+  const dialog = $("#mobile-menu");
+  const trigger = $("#menu-open");
+  const close = () => {
+    if (dialog.open) dialog.close();
+  };
+  trigger.addEventListener("click", () => {
+    if (dialog.open) return;
+    dialog.showModal();
+    trigger.setAttribute("aria-expanded", "true");
+    lockScroll(true);
+  });
+  $("#menu-close").addEventListener("click", close);
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) close();
+  });
+  dialog.addEventListener("close", () => {
+    trigger.setAttribute("aria-expanded", "false");
+    lockScroll(false);
+    focusWithoutScroll(trigger);
+  });
+  for (const link of $$("[data-menu-close]", dialog)) {
+    link.addEventListener("click", close);
+  }
+}
+
+/* ---------- Portapapeles ---------- */
+
+async function copyToClipboard(text) {
+  if (navigator.clipboard?.writeText && window.isSecureContext) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const helper = document.createElement("textarea");
+  helper.className = "visually-hidden";
+  helper.value = text;
+  helper.setAttribute("readonly", "");
+  document.body.append(helper);
+  helper.select();
+  const copied = document.execCommand("copy");
+  helper.remove();
+  if (!copied) throw new Error("copy_failed");
+}
+
+/* ---------- Eventos estáticos ---------- */
+
+function bindStaticUi() {
+  bindMenu();
+  bindLightbox();
+  bindFloatingVisibility();
+  if (typeof mobileHeroQuery.addEventListener === "function") {
+    mobileHeroQuery.addEventListener("change", syncHeroCover);
+  } else if (typeof mobileHeroQuery.addListener === "function") {
+    mobileHeroQuery.addListener(syncHeroCover);
+  }
+
+  $("#gallery-filters").addEventListener("click", (event) => {
+    const button = event.target instanceof Element ? event.target.closest(".filter") : null;
+    if (!button || button.disabled) return;
+    setGalleryFilter(button.dataset.category);
+  });
+  $("#gallery-empty").addEventListener("click", (event) => {
+    const button = event.target instanceof Element ? event.target.closest("[data-show-all]") : null;
+    if (button) setGalleryFilter("all");
+  });
+  $("#gallery-prev").addEventListener("click", () => scrollGallery(-1));
+  $("#gallery-next").addEventListener("click", () => scrollGallery(1));
+  $("#gallery-viewport").addEventListener("scroll", onGalleryScroll, { passive: true });
+  window.addEventListener("resize", debounce(updateGalleryControls, 120));
+
+  $("#contact-copy").addEventListener("click", async () => {
+    const phone = state.content?.contact?.phone ?? "";
+    if (!phone) return;
+    try {
+      await copyToClipboard(phone);
+      announce("Número copiado al portapapeles.");
+    } catch {
+      announce("No pudimos copiar el número. Mantené presionado el teléfono para copiarlo.", { tone: "error", timeout: 5000 });
+    }
+  });
+
+  document.addEventListener("click", (event) => {
+    const target = event.target instanceof Element ? event.target.closest("[data-whatsapp-cta]") : null;
+    if (!target) return;
+    const menu = $("#mobile-menu");
+    if (menu?.open) menu.close();
+    if (state.isDemo) {
+      event.preventDefault();
+      announce("Este es un número de ejemplo. Configurá el WhatsApp real desde el panel privado.", { timeout: 5200 });
+    }
+  });
+
+  $("#retry-load").addEventListener("click", () => window.location.reload());
+}
+
+async function init() {
+  initIcons();
+  state.config = readConfig();
+  bindStaticUi();
+  if (state.config.invalid) {
+    showState("fatal");
+    return;
+  }
+  try {
+    const model = await loadModel(state.config);
+    if (model.kind === "empty") {
+      showState("empty");
+      return;
+    }
+    renderPage(model);
+    showSite();
+  } catch {
+    showState("fatal");
+  }
+}
+
+init();

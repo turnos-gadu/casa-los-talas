@@ -1,0 +1,1778 @@
+import {
+  AC_MODES,
+  CATEGORIES,
+  CATEGORY_IDS,
+  CONTENT_MAX_BYTES,
+  LIMITS,
+  MAX_PHOTOS,
+  PHOTO_BUCKET,
+  categoryLabel,
+  cleanLine,
+  cleanText,
+  contentForAdmin,
+  looksLikeSecretKey,
+  newId,
+  normalizePhotoRow,
+  prepareContentForSave,
+  resolvePhotoUrl,
+  validateContent,
+} from "./schema.js";
+import { demoContent, demoPhotos } from "./demo.js";
+import { icon } from "./icons.js";
+import { announce, el, focusWithoutScroll, lockScroll, prefersReducedMotion, setChildren } from "./dom.js";
+import { describeImageError, prepareImageForUpload, validateImageFile } from "./images.js";
+
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+
+const TABS = ["contenido", "galeria", "equipamiento", "ubicacion"];
+const TAB_COPY = {
+  contenido: {
+    title: "Contenido de la casa",
+    intro: "Editá los textos que se muestran en la landing. Los cambios se publican al guardar.",
+  },
+  galeria: {
+    title: "Galería de fotos",
+    intro: "La primera foto de la lista es la portada. Podés subir, reemplazar, reordenar y eliminar imágenes desde el teléfono.",
+  },
+  equipamiento: {
+    title: "Equipamiento y confort",
+    intro: "Cargá los aires acondicionados, baños y comodidades con la misma estructura con la que se muestran en la landing.",
+  },
+  ubicacion: {
+    title: "Ubicación y contacto",
+    intro: "Configurá el mapa, los puntos de cercanía y los canales de contacto directo.",
+  },
+};
+
+const state = {
+  config: { supabaseUrl: "", supabaseKey: "", demo: true },
+  client: null,
+  demo: false,
+  workspaceActive: false,
+  enteringWorkspace: false,
+  userEmail: "",
+  content: null,
+  version: 0,
+  baseline: null,
+  hasRemoteContent: false,
+  photos: [],
+  tab: "contenido",
+  contentBusy: false,
+  photoBusy: false,
+  photoDialogBusy: false,
+  photoDraft: null,
+  confirmAction: null,
+  loginBusy: false,
+};
+const demoBlobUrls = new Set();
+let fieldSequence = 0;
+let photoFileSequence = 0;
+
+function wait(ms) {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+function readConfig() {
+  const raw = globalThis.__CASA_CONFIG__;
+  if (!raw || typeof raw !== "object") return { invalid: true, supabaseUrl: "", supabaseKey: "", demo: false };
+  const supabaseUrl = typeof raw.supabaseUrl === "string" ? raw.supabaseUrl.trim() : "";
+  const supabaseKey = typeof raw.supabaseKey === "string" ? raw.supabaseKey.trim() : "";
+  if (looksLikeSecretKey(supabaseKey)) {
+    return { invalid: true, supabaseUrl: "", supabaseKey: "", demo: false };
+  }
+  if (!supabaseUrl && !supabaseKey) return { supabaseUrl: "", supabaseKey: "", demo: true };
+  if (!supabaseUrl || !supabaseKey) return { invalid: true, supabaseUrl: "", supabaseKey: "", demo: false };
+  try {
+    const url = new URL(supabaseUrl);
+    if (url.protocol !== "https:" || !url.hostname.endsWith(".supabase.co") || url.username || url.password) {
+      return { invalid: true, supabaseUrl: "", supabaseKey: "", demo: false };
+    }
+  } catch {
+    return { invalid: true, supabaseUrl: "", supabaseKey: "", demo: false };
+  }
+  return { supabaseUrl, supabaseKey, demo: false };
+}
+
+function getAt(target, path) {
+  return path.split(".").reduce((value, key) => (value == null ? undefined : value[key]), target);
+}
+
+function setAt(target, path, value) {
+  const keys = path.split(".");
+  let cursor = target;
+  for (let index = 0; index < keys.length - 1; index += 1) {
+    const key = keys[index];
+    if (cursor[key] == null || typeof cursor[key] !== "object") {
+      cursor[key] = /^\d+$/.test(keys[index + 1]) ? [] : {};
+    }
+    cursor = cursor[key];
+  }
+  cursor[keys[keys.length - 1]] = value;
+}
+
+function sortPhotos(photos) {
+  return photos.slice().sort((a, b) => a.sort_order - b.sort_order || String(a.created_at).localeCompare(String(b.created_at)));
+}
+
+function tabForPath(path) {
+  if (path === "gallery.title" || path === "gallery.intro") return "galeria";
+  if (path.startsWith("equipment.")) return "equipamiento";
+  if (path.startsWith("location.") || path.startsWith("contact.")) return "ubicacion";
+  return "contenido";
+}
+
+function initIcons() {
+  for (const slot of $$("[data-icon]")) {
+    if (slot.childElementCount > 0) continue;
+    slot.append(icon(slot.dataset.icon, { size: 20 }));
+  }
+}
+
+function applyBrandLabels() {
+  const brand = state.content?.brand;
+  const name = brand?.name || "Casa Los Talas";
+  const tagline = brand?.tagline || "Alquiler temporario";
+  for (const node of $$("[data-brand-name]")) node.textContent = name;
+  for (const node of $$("[data-brand-tagline]")) node.textContent = tagline;
+  document.title = `Panel privado · ${name}`;
+}
+
+/* ---------- Constructores de formulario ---------- */
+
+function nextFieldId() {
+  fieldSequence += 1;
+  return `admin-field-${fieldSequence}`;
+}
+
+function makeField({
+  label,
+  path,
+  type = "text",
+  hint = "",
+  placeholder = "",
+  maxlength,
+  min,
+  max,
+  step,
+  rows = 3,
+  wide = false,
+  required = false,
+  group = "",
+  options = null,
+}) {
+  const id = nextFieldId();
+  const attrs = {
+    id,
+    name: path,
+    class: "field__control",
+    dataset: { model: path },
+    autocomplete: "off",
+  };
+  if (required) attrs.required = true;
+  if (hint || placeholder) attrs["aria-describedby"] = hint ? `${id}-hint` : undefined;
+  if (placeholder) attrs.placeholder = placeholder;
+
+  let control;
+  if (type === "textarea") {
+    control = el("textarea", { ...attrs, rows: String(rows), maxlength: maxlength ?? undefined });
+  } else if (type === "select") {
+    control = el(
+      "select",
+      attrs,
+      ...(options ?? []).map((option) => el("option", { value: option.id, text: option.label })),
+    );
+  } else {
+    control = el("input", {
+      ...attrs,
+      type,
+      maxlength: type === "number" ? undefined : maxlength ?? undefined,
+      min: type === "number" ? String(min ?? 0) : undefined,
+      max: type === "number" ? String(max ?? 999999) : undefined,
+      step: type === "number" ? String(step ?? 1) : undefined,
+      inputmode: type === "number" ? "numeric" : undefined,
+    });
+  }
+
+  const hintNode = hint ? el("p", { id: `${id}-hint`, class: "field__hint", text: hint }) : null;
+  const wrapper = el(
+    "div",
+    {
+      class: ["field", wide ? "field--wide" : ""],
+      dataset: group ? { fieldGroup: group } : {},
+    },
+    el(
+      "label",
+      { class: "field__label", for: id },
+      label,
+      required ? el("span", { class: "field__required", text: " *", "aria-hidden": "true" }) : null,
+    ),
+    control,
+    hintNode,
+  );
+  return wrapper;
+}
+
+function makeCheckbox({ label, path, description = "", hint = "", wide = false }) {
+  const id = nextFieldId();
+  const control = el("input", { id, type: "checkbox", name: path, dataset: { model: path } });
+  const copy = el("span", {}, el("strong", { text: label }), description ? el("span", { text: description }) : null);
+  return el(
+    "div",
+    { class: ["field", wide ? "field--wide" : ""] },
+    el("label", { class: "checkbox-field", for: id }, control, copy),
+    hint ? el("p", { class: "field__hint", text: hint }) : null,
+  );
+}
+
+function fieldGrid(children) {
+  return el("div", { class: "field-grid" }, ...children.filter(Boolean));
+}
+
+function panelSection(title, description, children, extraClass = "") {
+  return el(
+    "section",
+    { class: ["panel-section", extraClass] },
+    el(
+      "header",
+      { class: "panel-section__head" },
+      el("h2", { text: title }),
+      description ? el("p", { text: description }) : null,
+    ),
+    ...children.filter(Boolean),
+  );
+}
+
+function actionButton(iconName, label, data, { disabled = false, danger = false } = {}) {
+  const button = el(
+    "button",
+    {
+      class: ["icon-button", "icon-button--quiet", danger ? "icon-button--danger" : ""],
+      type: "button",
+      "aria-label": label,
+      title: label,
+      dataset: data,
+      disabled,
+    },
+    icon(iconName, { size: 18 }),
+  );
+  return button;
+}
+
+const REPEATERS = {
+  airConditioners: {
+    path: "equipment.airConditioners",
+    title: "Aires acondicionados",
+    desc: "Cada fila representa un equipo. Indicá el ambiente donde está, su capacidad en frigorías y si enfría, calienta o ambas cosas.",
+    addLabel: "Agregar aire acondicionado",
+    empty: "Todavía no cargaste aires acondicionados.",
+    label: (index) => `Aire acondicionado ${index + 1}`,
+    create: () => ({ id: newId("ac"), space: "", frigorias: 3000, mode: "frio-calor" }),
+    fields: (path) => [
+      makeField({
+        label: "Ambiente",
+        path: `${path}.space`,
+        placeholder: "Ej.: Living y comedor",
+        maxlength: LIMITS.acSpace,
+        required: true,
+      }),
+      makeField({ label: "Frigorías", path: `${path}.frigorias`, type: "number", min: 500, max: 30000, step: 100, required: true }),
+      makeField({ label: "Frío / calor", path: `${path}.mode`, type: "select", options: AC_MODES, required: true }),
+    ],
+  },
+  bathrooms: {
+    path: "equipment.bathrooms",
+    title: "Baños",
+    desc: "Describí cada baño: si es en suite, el tipo de ducha y cómo se calienta el agua.",
+    addLabel: "Agregar baño",
+    empty: "Todavía no cargaste baños.",
+    label: (index) => `Baño ${index + 1}`,
+    create: () => ({ id: newId("bath"), name: "", enSuite: false, shower: "", hotWater: "" }),
+    fields: (path) => [
+      makeField({ label: "Nombre del baño", path: `${path}.name`, placeholder: "Ej.: Baño principal", maxlength: LIMITS.bathName, required: true }),
+      makeCheckbox({ label: "Este baño es en suite", path: `${path}.enSuite` }),
+      makeField({ label: "Tipo de ducha", path: `${path}.shower`, placeholder: "Ej.: Ducha con mampara", maxlength: LIMITS.showerType, required: true }),
+      makeField({ label: "Agua caliente", path: `${path}.hotWater`, placeholder: "Ej.: Termotanque", maxlength: LIMITS.hotWater, required: true }),
+    ],
+  },
+  heating: {
+    path: "equipment.heating",
+    title: "Calefacción",
+    desc: "Sistemas disponibles para los días fríos.",
+    addLabel: "Agregar calefacción",
+    empty: "Todavía no cargaste sistemas de calefacción.",
+    label: (index) => `Calefacción ${index + 1}`,
+    create: () => ({ id: newId("heating"), title: "", detail: "" }),
+    fields: (path) => [
+      makeField({ label: "Título", path: `${path}.title`, placeholder: "Ej.: Calefacción central", maxlength: LIMITS.itemTitle, required: true }),
+      makeField({ label: "Detalle", path: `${path}.detail`, type: "textarea", rows: 2, placeholder: "Ej.: Radiadores en living y dormitorios.", maxlength: LIMITS.itemDetail }),
+    ],
+  },
+  kitchen: {
+    path: "equipment.kitchen",
+    title: "Cocina",
+    desc: "Lo que encontrarán para cocinar y comer.",
+    addLabel: "Agregar equipamiento de cocina",
+    empty: "Todavía no cargaste equipamiento de cocina.",
+    label: (index) => `Cocina ${index + 1}`,
+    create: () => ({ id: newId("kitchen"), title: "", detail: "" }),
+    fields: (path) => [
+      makeField({ label: "Título", path: `${path}.title`, placeholder: "Ej.: Cocina equipada", maxlength: LIMITS.itemTitle, required: true }),
+      makeField({ label: "Detalle", path: `${path}.detail`, type: "textarea", rows: 2, placeholder: "Ej.: Horno, anafe y heladera.", maxlength: LIMITS.itemDetail }),
+    ],
+  },
+  extras: {
+    path: "equipment.extras",
+    title: "Extras",
+    desc: "Servicios y comodidades que suman a la estadía.",
+    addLabel: "Agregar extra",
+    empty: "Todavía no cargaste extras.",
+    label: (index) => `Extra ${index + 1}`,
+    create: () => ({ id: newId("extras"), title: "", detail: "" }),
+    fields: (path) => [
+      makeField({ label: "Título", path: `${path}.title`, placeholder: "Ej.: Wi-Fi de alta velocidad", maxlength: LIMITS.itemTitle, required: true }),
+      makeField({ label: "Detalle", path: `${path}.detail`, type: "textarea", rows: 2, placeholder: "Contá qué incluye o para qué sirve.", maxlength: LIMITS.itemDetail }),
+    ],
+  },
+  nearby: {
+    path: "location.nearby",
+    title: "Puntos de cercanía",
+    desc: "Lugares útiles o atractivos cerca de la casa, con una referencia breve de distancia.",
+    addLabel: "Agregar lugar",
+    empty: "Todavía no cargaste puntos de cercanía.",
+    label: (index) => `Lugar ${index + 1}`,
+    create: () => ({ id: newId("nearby"), name: "", detail: "" }),
+    fields: (path) => [
+      makeField({ label: "Nombre", path: `${path}.name`, placeholder: "Ej.: Cafés y panadería", maxlength: LIMITS.nearbyName, required: true }),
+      makeField({ label: "Referencia", path: `${path}.detail`, placeholder: "Ej.: A 4 minutos a pie.", maxlength: LIMITS.nearbyDetail }),
+    ],
+  },
+};
+
+function createRepeater(key) {
+  const config = REPEATERS[key];
+  return el(
+    "section",
+    { class: "repeater", dataset: { repeater: key } },
+    el(
+      "header",
+      { class: "repeater__head" },
+      el(
+        "div",
+        { class: "repeater__heading" },
+        el("h2", { class: "repeater__title", text: config.title }),
+        el("p", { class: "repeater__desc", text: config.desc }),
+      ),
+      el(
+        "button",
+        { class: "button button--outline button--sm", type: "button", dataset: { listAction: "add-item", list: key } },
+        icon("plus", { size: 16 }),
+        config.addLabel,
+      ),
+    ),
+    el("div", { class: "repeater__list", dataset: { listContainer: key } }),
+  );
+}
+
+function renderRepeater(key) {
+  const config = REPEATERS[key];
+  const container = $(`[data-list-container="${key}"]`);
+  if (!container) return;
+  const items = getAt(state.content, config.path);
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) {
+    setChildren(container, el("p", { class: "repeater__empty", text: config.empty }));
+    return;
+  }
+  setChildren(
+    container,
+    ...list.map((item, index) => {
+      const path = `${config.path}.${index}`;
+      const label = config.label(index);
+      const head = el(
+        "div",
+        { class: "repeater__item-head" },
+        el("h3", { class: "repeater__item-title", text: label }),
+        el(
+          "div",
+          { class: "repeater__item-actions" },
+          actionButton("arrowUp", `Subir ${label}`, { listAction: "move-item", list: key, index: String(index), dir: "-1" }, { disabled: index === 0 }),
+          actionButton("arrowDown", `Bajar ${label}`, { listAction: "move-item", list: key, index: String(index), dir: "1" }, { disabled: index === list.length - 1 }),
+          actionButton("trash", `Quitar ${label}`, { listAction: "remove-item", list: key, index: String(index) }, { danger: true }),
+        ),
+      );
+      return el(
+        "div",
+        { class: "repeater__item", role: "group", "aria-label": label },
+        head,
+        fieldGrid(config.fields(path)),
+      );
+    }),
+  );
+}
+
+function renderAllRepeaters() {
+  for (const key of Object.keys(REPEATERS)) renderRepeater(key);
+}
+
+function hydrateModelFields() {
+  for (const control of $$("#content-form [data-model]")) {
+    const value = getAt(state.content, control.dataset.model);
+    if (control.type === "checkbox") control.checked = Boolean(value);
+    else control.value = value == null ? "" : String(value);
+    control.removeAttribute("aria-invalid");
+  }
+  syncConditionalFields();
+}
+
+function syncConditionalFields() {
+  const priceOn = state.content?.hero?.priceVisible === true;
+  for (const field of $$('#content-form [data-field-group="price"]')) {
+    field.classList.toggle("is-disabled", !priceOn);
+    for (const control of $$("[data-model]", field)) control.disabled = !priceOn;
+  }
+}
+
+function buildPanels() {
+  setChildren(
+    $("#photo-category"),
+    ...CATEGORIES.map((category) => el("option", { value: category.id, text: category.label })),
+  );
+  const contentPanel = $("#panel-contenido");
+  setChildren(
+    contentPanel,
+    panelSection("Marca", "El nombre y la bajada que aparecen en la portada, el menú y el pie.", [
+      fieldGrid([
+        makeField({ label: "Nombre de la casa", path: "brand.name", maxlength: LIMITS.brandName, required: true }),
+        makeField({ label: "Bajada de marca", path: "brand.tagline", maxlength: LIMITS.tagline, placeholder: "Ej.: Alquiler temporario" }),
+      ]),
+    ]),
+    panelSection("Portada", "El primer pantallazo de la landing: título, zona, presentación y precio opcional.", [
+      fieldGrid([
+        makeField({ label: "Título principal", path: "hero.title", maxlength: LIMITS.heroTitle, required: true, wide: true }),
+        makeField({ label: "Zona o barrio", path: "hero.zone", maxlength: LIMITS.zone, required: true, placeholder: "Ej.: Barrio residencial · Argentina" }),
+        makeField({ label: "Resumen de portada", path: "hero.description", type: "textarea", rows: 3, maxlength: LIMITS.heroDescription, wide: true, hint: "Dos o tres líneas que inviten a entrar. Podés seguir con más detalle en “La casa”." }),
+        makeCheckbox({ label: "Mostrar precio en la portada", description: "Dejalo desactivado si preferís consultar tarifas por WhatsApp.", path: "hero.priceVisible", wide: true }),
+        makeField({ label: "Precio", path: "hero.priceAmount", maxlength: LIMITS.priceAmount, placeholder: "Ej.: Desde $ 120.000", group: "price" }),
+        makeField({ label: "Período", path: "hero.pricePeriod", maxlength: LIMITS.pricePeriod, placeholder: "Ej.: por noche", group: "price" }),
+        makeField({ label: "Nota del precio", path: "hero.priceNote", maxlength: LIMITS.priceNote, placeholder: "Ej.: Mínimo 2 noches", group: "price" }),
+      ]),
+    ]),
+    panelSection("Ficha rápida", "Los datos que se leen de un vistazo debajo de la portada. Usá 0 si un dato no existe.", [
+      fieldGrid([
+        makeField({ label: "Dormitorios", path: "facts.bedrooms", type: "number", min: 0, max: 30, required: true }),
+        makeField({ label: "Baños", path: "facts.bathrooms", type: "number", min: 0, max: 30, required: true }),
+        makeField({ label: "Ambientes", path: "facts.rooms", type: "number", min: 0, max: 60, required: true }),
+        makeField({ label: "Cocheras", path: "facts.parking", type: "number", min: 0, max: 20, required: true }),
+        makeField({ label: "Superficie (m²)", path: "facts.areaM2", type: "number", min: 0, max: 5000, required: true }),
+      ]),
+    ]),
+    panelSection("La casa", "Una presentación más amplia, con el tono y la personalidad del alojamiento.", [
+      fieldGrid([
+        makeField({ label: "Título de presentación", path: "about.title", maxlength: LIMITS.aboutTitle, required: true, wide: true }),
+        makeField({ label: "Descripción general", path: "about.body", type: "textarea", rows: 7, maxlength: LIMITS.aboutBody, required: true, wide: true, hint: "Separá los párrafos con una línea en blanco." }),
+      ]),
+    ]),
+    panelSection("Aviso de contenido de ejemplo", "Mientras esté activo, la landing muestra una franja que aclara que las fotos y los datos son de muestra.", [
+      makeCheckbox({
+        label: "Mostrar aviso de contenido de ejemplo",
+        description: "Desactivalo cuando reemplaces las fotos, los textos y el contacto por los reales.",
+        path: "meta.isDemo",
+        wide: true,
+      }),
+    ]),
+  );
+
+  const galleryPanel = $("#panel-galeria");
+  setChildren(
+    galleryPanel,
+    panelSection("Textos de la galería", "El título y la bajada que introducen el carrusel.", [
+      fieldGrid([
+        makeField({ label: "Título de galería", path: "gallery.title", maxlength: LIMITS.galleryTitle, required: true, wide: true }),
+        makeField({ label: "Introducción de galería", path: "gallery.intro", type: "textarea", rows: 3, maxlength: LIMITS.galleryIntro, wide: true }),
+      ]),
+    ]),
+    panelSection("Fotos", "La primera foto de la lista es la portada de la landing. Las categorías son las pestañas del carrusel.", [
+      el(
+        "div",
+        { class: "photo-manager" },
+        el(
+          "div",
+          { class: "photo-manager__head" },
+          el(
+            "p",
+            { class: "photo-manager__meta" },
+            el("strong", { id: "photo-count", text: "0 fotos" }),
+            el("span", { text: "La primera es la portada. Usá los botones de cada foto para cambiar el orden." }),
+          ),
+          el(
+            "button",
+            { id: "add-photo-button", class: "button button--accent button--sm", type: "button" },
+            icon("plus", { size: 16 }),
+            "Agregar foto",
+          ),
+        ),
+        el("div", { id: "photo-list", class: "photo-list", "aria-live": "polite" }),
+      ),
+    ]),
+  );
+
+  const equipmentPanel = $("#panel-equipamiento");
+  const repeaters = ["airConditioners", "bathrooms", "heating", "kitchen", "extras"].map(createRepeater);
+  setChildren(
+    equipmentPanel,
+    panelSection("Textos de equipamiento", "El encabezado de la sección oscura de equipamiento.", [
+      fieldGrid([
+        makeField({ label: "Título de equipamiento", path: "equipment.title", maxlength: LIMITS.equipmentTitle, required: true, wide: true }),
+        makeField({ label: "Introducción de equipamiento", path: "equipment.intro", type: "textarea", rows: 3, maxlength: LIMITS.equipmentIntro, wide: true }),
+      ]),
+    ]),
+    el("div", { class: "panel-section" }, ...repeaters),
+  );
+
+  const locationPanel = $("#panel-ubicacion");
+  setChildren(
+    locationPanel,
+    panelSection("Ubicación y mapa", "El iframe del mapa solo acepta URLs HTTPS de Google Maps. El enlace externo se abre en una pestaña nueva.", [
+      fieldGrid([
+        makeField({ label: "Título de ubicación", path: "location.title", maxlength: LIMITS.locationTitle, required: true, wide: true }),
+        makeField({ label: "Introducción de ubicación", path: "location.intro", type: "textarea", rows: 3, maxlength: LIMITS.locationIntro, wide: true }),
+        makeField({
+          label: "URL para incrustar el mapa",
+          path: "location.mapEmbedUrl",
+          type: "url",
+          maxlength: 2048,
+          wide: true,
+          placeholder: "https://www.google.com/maps/embed?...",
+          hint: "En Google Maps: Compartir → Insertar un mapa → copiá solo el valor de src. Si lo dejás vacío se muestra un espacio reservado.",
+        }),
+        makeField({
+          label: "Enlace para abrir en Google Maps",
+          path: "location.mapLink",
+          type: "url",
+          maxlength: 2048,
+          wide: true,
+          placeholder: "https://www.google.com/maps/...",
+          hint: "Opcional. Solo se aceptan dominios oficiales de Google Maps por HTTPS.",
+        }),
+      ]),
+    ]),
+    el("div", { class: "panel-section" }, createRepeater("nearby")),
+    panelSection("Contacto directo", "Estos datos alimentan la tarjeta de contacto, los botones de llamada y el acceso flotante de WhatsApp.", [
+      fieldGrid([
+        makeField({ label: "Título de contacto", path: "contact.title", maxlength: LIMITS.contactTitle, required: true, wide: true }),
+        makeField({ label: "Introducción de contacto", path: "contact.intro", type: "textarea", rows: 3, maxlength: LIMITS.contactIntro, wide: true }),
+        makeField({ label: "Teléfono para mostrar", path: "contact.phone", type: "tel", maxlength: LIMITS.phone, placeholder: "Ej.: +54 9 11 5555 0100", hint: "Acepta números, espacios, paréntesis, guiones y +. Se usa para el botón de llamada y de copiar." }),
+        makeField({ label: "WhatsApp (código de país + número)", path: "contact.whatsapp", type: "tel", maxlength: 32, placeholder: "Ej.: 5491155550100", hint: "Solo números, con código de país y sin 0 inicial. Ej.: 54911… El enlace se arma automáticamente." }),
+        makeField({ label: "Mensaje prearmado de WhatsApp", path: "contact.whatsappMessage", type: "textarea", rows: 3, maxlength: LIMITS.whatsappMessage, wide: true, hint: "Es el texto que aparece listo para enviar cuando alguien toca “Consultar por WhatsApp”." }),
+      ]),
+    ]),
+  );
+}
+
+/* ---------- Pestañas y estado de guardado ---------- */
+
+function activateTab(tab, { focus = false, scroll = true } = {}) {
+  if (!TABS.includes(tab)) return;
+  state.tab = tab;
+  for (const button of $$(".admin-tab")) {
+    const selected = button.dataset.tab === tab;
+    button.setAttribute("aria-selected", String(selected));
+    button.tabIndex = selected ? 0 : -1;
+    if (selected && focus) button.focus();
+  }
+  for (const panel of $$(".tab-panel")) panel.hidden = panel.id !== `panel-${tab}`;
+  const copy = TAB_COPY[tab];
+  $("#panel-title").textContent = copy.title;
+  $("#panel-intro").textContent = copy.intro;
+  const toast = $("#toast");
+  if (toast) toast.hidden = true;
+  if (scroll) window.scrollTo({ top: 0, behavior: "auto" });
+}
+
+function isDirty() {
+  return state.baseline === null || JSON.stringify(state.content) !== state.baseline;
+}
+
+function refreshDirtyUi() {
+  const dirty = isDirty();
+  const label = $("#save-status-text");
+  const saveButton = $("#save-button");
+  const discard = $("#discard-button");
+  const bar = $(".save-bar");
+  let text = "Todo guardado.";
+  if (state.contentBusy) text = "Guardando cambios…";
+  else if (!state.hasRemoteContent && !state.demo) text = "Contenido inicial de ejemplo: guardalo para publicarlo.";
+  else if (dirty) text = state.demo ? "Cambios sin guardar." : "Hay cambios sin guardar.";
+  else if (state.demo) text = "Todo guardado en esta vista.";
+  if (label) label.textContent = text;
+  if (bar) {
+    bar.dataset.dirty = String(dirty);
+    bar.dataset.busy = String(state.contentBusy);
+  }
+  if (saveButton) {
+    saveButton.disabled = state.contentBusy || !dirty;
+    saveButton.setAttribute("aria-busy", String(state.contentBusy));
+  }
+  if (discard) {
+    discard.hidden = !(dirty && state.hasRemoteContent);
+    discard.disabled = state.contentBusy;
+  }
+}
+
+function setContentBusy(busy) {
+  state.contentBusy = busy;
+  const save = $("#save-button");
+  if (save) save.textContent = busy ? "Guardando…" : "Guardar cambios";
+  const form = $("#content-form");
+  if (form) {
+    form.inert = busy;
+    form.setAttribute("aria-busy", String(busy));
+  }
+  refreshDirtyUi();
+}
+
+function showFormMessage(message, tone = "error") {
+  const box = $("#form-message");
+  box.dataset.tone = tone;
+  box.textContent = message;
+  box.hidden = false;
+}
+
+function hideFormMessage() {
+  const box = $("#form-message");
+  box.hidden = true;
+  box.textContent = "";
+}
+
+function findModelControl(path) {
+  return $$("#content-form [data-model]").find((control) => control.dataset.model === path) ?? null;
+}
+
+function markValidationErrors(errors) {
+  for (const control of $$('#content-form [aria-invalid="true"]')) control.removeAttribute("aria-invalid");
+  for (const error of errors) {
+    const control = findModelControl(error.path);
+    if (control) control.setAttribute("aria-invalid", "true");
+  }
+  const first = errors[0];
+  if (!first) return;
+  activateTab(tabForPath(first.path));
+  showFormMessage(
+    `${first.message}${errors.length > 1 ? ` Hay ${errors.length - 1} ${errors.length - 1 === 1 ? "campo más" : "campos más"} por revisar.` : ""}`,
+    "error",
+  );
+  announce(first.message, { tone: "error", timeout: 6000 });
+  window.requestAnimationFrame(() => {
+    const target = findModelControl(first.path);
+    if (!target) return;
+    target.scrollIntoView({ block: "center", behavior: prefersReducedMotion() ? "auto" : "smooth" });
+    focusWithoutScroll(target);
+  });
+}
+
+function handleModelInput(event) {
+  if (state.contentBusy) return;
+  const control = event.target instanceof Element ? event.target.closest("[data-model]") : null;
+  if (!control || control.disabled) return;
+  let value;
+  if (control.type === "checkbox") value = control.checked;
+  else if (control.type === "number") value = control.value === "" ? 0 : Number(control.value);
+  else value = control.value;
+  setAt(state.content, control.dataset.model, value);
+  if (control.dataset.model === "hero.priceVisible") syncConditionalFields();
+  control.removeAttribute("aria-invalid");
+  hideFormMessage();
+  refreshDirtyUi();
+}
+
+/* ---------- Carga de datos y sesión ---------- */
+
+async function fetchWorkspaceData() {
+  const [contentResult, photosResult] = await Promise.all([
+    state.client.from("site_content").select("content,version").eq("id", 1).maybeSingle(),
+    state.client
+      .from("photos")
+      .select("id,storage_path,category,title,description,sort_order,created_at")
+      .order("sort_order", { ascending: true })
+      .order("created_at", { ascending: true }),
+  ]);
+  if (contentResult.error || photosResult.error) {
+    throw Object.assign(new Error("No se pudo cargar el panel."), { code: "data" });
+  }
+  return {
+    contentRow: contentResult.data,
+    photos: sortPhotos(
+      (photosResult.data ?? []).map((row) => normalizePhotoRow(row)).filter(Boolean),
+    ),
+  };
+}
+
+function applyWorkspaceData({ contentRow, photos }) {
+  if (contentRow) {
+    state.content = contentForAdmin(contentRow.content);
+    state.version = Number(contentRow.version) || 1;
+    state.hasRemoteContent = true;
+    state.baseline = JSON.stringify(state.content);
+  } else {
+    state.content = contentForAdmin(JSON.parse(JSON.stringify(demoContent)));
+    state.version = 0;
+    state.hasRemoteContent = false;
+    state.baseline = null;
+  }
+  state.photos = sortPhotos(photos);
+  state.tab = "contenido";
+  applyBrandLabels();
+  renderAllRepeaters();
+  hydrateModelFields();
+  renderPhotoManager();
+  activateTab("contenido", { scroll: false });
+  hideFormMessage();
+  refreshDirtyUi();
+}
+
+async function reloadWorkspaceFromServer() {
+  const data = await fetchWorkspaceData();
+  applyWorkspaceData(data);
+}
+
+async function enterWorkspace(session) {
+  if (state.workspaceActive || state.enteringWorkspace) return;
+  state.enteringWorkspace = true;
+  try {
+    const { data: isOwner, error: ownerError } = await state.client.rpc("is_casa_owner");
+    if (ownerError) {
+      showView("login");
+      showLoginError("No pudimos verificar tu acceso con Supabase. Revisá tu conexión y volvé a intentar.");
+      return;
+    }
+    if (isOwner !== true) {
+      await state.client.auth.signOut().catch(() => {});
+      state.workspaceActive = false;
+      showView("login");
+      showLoginError("Esta cuenta no tiene acceso al panel del propietario.");
+      return;
+    }
+    const data = await fetchWorkspaceData();
+    state.userEmail = session?.user?.email ?? "";
+    state.workspaceActive = true;
+    applyWorkspaceData(data);
+    showView("workspace");
+  } catch {
+    state.workspaceActive = false;
+    showView("login");
+    showLoginError("No pudimos cargar el panel. Revisá tu conexión y que la migración SQL esté aplicada.");
+  } finally {
+    state.enteringWorkspace = false;
+  }
+}
+
+function showView(name) {
+  const views = {
+    setup: $("#setup-view"),
+    login: $("#login-view"),
+    workspace: $("#workspace"),
+    fatal: $("#admin-fatal"),
+  };
+  for (const [key, view] of Object.entries(views)) view.hidden = key !== name;
+  $("#admin-loader").hidden = true;
+  document.body.dataset.view = name;
+  window.scrollTo({ top: 0, behavior: "auto" });
+}
+
+function mapAuthError(error) {
+  const code = String(error?.code ?? "");
+  const status = Number(error?.status ?? 0);
+  const message = String(error?.message ?? "").toLowerCase();
+  if (code === "invalid_credentials" || message.includes("invalid login credentials")) {
+    return "Correo o contraseña incorrectos. Revisalos e intentá de nuevo.";
+  }
+  if (code === "email_not_confirmed" || message.includes("email not confirmed")) {
+    return "Tu correo todavía no está confirmado en Supabase.";
+  }
+  if (status === 429 || message.includes("rate limit")) {
+    return "Demasiados intentos seguidos. Esperá unos minutos antes de volver a probar.";
+  }
+  if (message.includes("fetch") || message.includes("network")) {
+    return "No pudimos conectar con Supabase. Revisá tu conexión.";
+  }
+  return "No pudimos iniciar sesión. Intentá nuevamente.";
+}
+
+function showLoginError(message) {
+  const box = $("#login-error");
+  if (!message) {
+    box.hidden = true;
+    box.textContent = "";
+    return;
+  }
+  box.textContent = message;
+  box.hidden = false;
+}
+
+function setLoginBusy(busy) {
+  state.loginBusy = busy;
+  const button = $("#login-submit");
+  button.disabled = busy;
+  button.setAttribute("aria-busy", String(busy));
+  button.textContent = busy ? "Ingresando…" : "Ingresar al panel";
+  $("#login-email").disabled = busy;
+  $("#login-password").disabled = busy;
+  $("#toggle-password").disabled = busy;
+}
+
+async function handleLogin(event) {
+  event.preventDefault();
+  if (state.loginBusy) return;
+  showLoginError("");
+  const email = $("#login-email").value.trim();
+  const password = $("#login-password").value;
+  if (!email || !/^\S+@\S+\.\S+$/.test(email)) {
+    showLoginError("Ingresá un correo electrónico válido.");
+    $("#login-email").focus();
+    return;
+  }
+  if (!password) {
+    showLoginError("Ingresá tu contraseña.");
+    $("#login-password").focus();
+    return;
+  }
+  setLoginBusy(true);
+  try {
+    const { data, error } = await state.client.auth.signInWithPassword({ email, password });
+    if (error) {
+      showLoginError(mapAuthError(error));
+      return;
+    }
+    $("#login-password").value = "";
+    await enterWorkspace(data.session);
+  } catch {
+    showLoginError("No pudimos conectar con Supabase. Revisá tu conexión.");
+  } finally {
+    setLoginBusy(false);
+  }
+}
+
+function cleanupDemoUrls() {
+  for (const url of demoBlobUrls) URL.revokeObjectURL(url);
+  demoBlobUrls.clear();
+}
+
+function handleSignedOut() {
+  state.workspaceActive = false;
+  state.content = null;
+  state.baseline = null;
+  state.hasRemoteContent = false;
+  state.version = 0;
+  state.photos = [];
+  state.demo = false;
+  cleanupDemoUrls();
+  $("#demo-ribbon").hidden = true;
+  showView("login");
+}
+
+async function handleLogout() {
+  if (isDirty() && !window.confirm("Hay cambios sin guardar. ¿Querés salir y descartarlos?")) return;
+  if (state.demo) {
+    window.location.href = new URL("./admin.html", window.location.href).href;
+    return;
+  }
+  try {
+    await state.client.auth.signOut();
+  } finally {
+    if (state.workspaceActive) handleSignedOut();
+  }
+}
+
+async function startDemoWorkspace() {
+  state.demo = true;
+  state.client = null;
+  state.content = contentForAdmin(JSON.parse(JSON.stringify(demoContent)));
+  state.version = 0;
+  state.baseline = JSON.stringify(state.content);
+  state.hasRemoteContent = true;
+  state.photos = sortPhotos(
+    JSON.parse(JSON.stringify(demoPhotos))
+      .map((row) => normalizePhotoRow(row))
+      .filter(Boolean),
+  );
+  state.workspaceActive = true;
+  $("#demo-ribbon").hidden = false;
+  applyBrandLabels();
+  renderAllRepeaters();
+  hydrateModelFields();
+  renderPhotoManager();
+  activateTab("contenido", { scroll: false });
+  hideFormMessage();
+  refreshDirtyUi();
+  showView("workspace");
+}
+
+/* ---------- Guardar contenido ---------- */
+
+async function handleSaveContent(event) {
+  event?.preventDefault();
+  if (state.contentBusy) return;
+  const errors = validateContent(state.content);
+  if (errors.length) {
+    markValidationErrors(errors);
+    return;
+  }
+  const payload = prepareContentForSave(state.content);
+  if (new TextEncoder().encode(JSON.stringify(payload)).length > CONTENT_MAX_BYTES) {
+    const message = "El contenido es demasiado extenso para guardarlo. Acortá algunos textos o reducí la cantidad de elementos.";
+    showFormMessage(message, "error");
+    announce(message, { tone: "error", timeout: 6000 });
+    return;
+  }
+  hideFormMessage();
+  setContentBusy(true);
+  try {
+    if (state.demo) {
+      await wait(220);
+      state.content = contentForAdmin(payload);
+      state.baseline = JSON.stringify(state.content);
+      state.version += 1;
+      hydrateModelFields();
+      refreshDirtyUi();
+      announce("Cambios de demostración aplicados solo en esta pestaña.", { timeout: 4500 });
+    } else {
+      const { data, error } = await state.client.rpc("save_site_content", {
+        p_content: payload,
+        p_expected_version: state.version,
+      });
+      if (error) throw error;
+      const saved = Array.isArray(data) ? data[0] : data;
+      if (!saved || !Number.isInteger(Number(saved.version))) {
+        throw Object.assign(new Error("Respuesta inesperada"), { code: "unexpected" });
+      }
+      state.content = contentForAdmin(saved.content ?? payload);
+      state.version = Number(saved.version);
+      state.baseline = JSON.stringify(state.content);
+      state.hasRemoteContent = true;
+      hydrateModelFields();
+      refreshDirtyUi();
+      announce("Cambios guardados. La landing ya los muestra al recargar.", { timeout: 4500 });
+    }
+  } catch (error) {
+    const messageText = String(error?.message ?? "");
+    const code = String(error?.code ?? "");
+    if (code === "version_conflict" || messageText.includes("version_conflict")) {
+      const reload = window.confirm(
+        "Otra sesión guardó cambios más recientes. Para no pisarlos, recargá los datos actuales. ¿Recargar ahora? Se perderán tus cambios locales.",
+      );
+      if (reload) {
+        try {
+          await reloadWorkspaceFromServer();
+          announce("Datos recargados desde Supabase.", { timeout: 4500 });
+        } catch {
+          showFormMessage("No pudimos recargar los datos. Revisá tu conexión y volvé a intentar.", "error");
+        }
+      } else {
+        showFormMessage("Hay una versión más nueva guardada. Recargá los datos antes de volver a guardar.", "error");
+      }
+    } else if (code === "42501" || messageText.includes("not_authorized")) {
+      const message = "Tu sesión no tiene permiso para guardar. Volvé a iniciar sesión con la cuenta del propietario.";
+      showFormMessage(message, "error");
+      announce(message, { tone: "error", timeout: 6500 });
+    } else if (code === "22001" || messageText.includes("content_too_large")) {
+      const message = "El contenido es demasiado extenso para guardarlo. Acortá algunos textos o reducí la cantidad de elementos.";
+      showFormMessage(message, "error");
+      announce(message, { tone: "error", timeout: 6500 });
+    } else {
+      const message = "No pudimos guardar los cambios. Revisá tu conexión e intentá nuevamente. Tus cambios siguen en este formulario.";
+      showFormMessage(message, "error");
+      announce(message, { tone: "error", timeout: 6500 });
+    }
+  } finally {
+    setContentBusy(false);
+  }
+}
+
+function handleDiscard() {
+  if (!state.hasRemoteContent || state.baseline === null) return;
+  if (!window.confirm("¿Descartar los cambios que todavía no guardaste?")) return;
+  state.content = contentForAdmin(JSON.parse(state.baseline));
+  renderAllRepeaters();
+  hydrateModelFields();
+  hideFormMessage();
+  refreshDirtyUi();
+  announce("Cambios descartados.", { timeout: 3000 });
+}
+
+async function handleListAction(button) {
+  if (state.contentBusy) return;
+  const action = button.dataset.listAction;
+  const key = button.dataset.list;
+  const config = REPEATERS[key];
+  if (!config) return;
+  const list = getAt(state.content, config.path);
+  if (!Array.isArray(list)) return;
+
+  if (action === "add-item") {
+    if (list.length >= LIMITS.maxListItems) {
+      announce(`Llegaste al máximo de ${LIMITS.maxListItems} elementos en esta lista.`, { tone: "error" });
+      return;
+    }
+    list.push(config.create());
+    renderRepeater(key);
+    hydrateModelFields();
+    refreshDirtyUi();
+    window.requestAnimationFrame(() => {
+      const selector = `[data-list-container="${key}"] .repeater__item:last-child [data-model]`;
+      const first = $(selector);
+      if (first) {
+        first.scrollIntoView({ block: "center", behavior: prefersReducedMotion() ? "auto" : "smooth" });
+        focusWithoutScroll(first);
+      }
+    });
+    return;
+  }
+
+  const index = Number(button.dataset.index);
+  if (!Number.isInteger(index) || index < 0 || index >= list.length) return;
+  if (action === "remove-item") {
+    list.splice(index, 1);
+    renderRepeater(key);
+    hydrateModelFields();
+    refreshDirtyUi();
+    const addButton = $(`[data-list-action="add-item"][data-list="${key}"]`);
+    if (addButton) focusWithoutScroll(addButton);
+    return;
+  }
+  if (action === "move-item") {
+    const direction = Number(button.dataset.dir);
+    const target = index + direction;
+    if (![1, -1].includes(direction) || target < 0 || target >= list.length) return;
+    [list[index], list[target]] = [list[target], list[index]];
+    renderRepeater(key);
+    hydrateModelFields();
+    refreshDirtyUi();
+    const moved = await waitForUi();
+    if (!moved) return;
+    const nextButton = $(`[data-list-action="move-item"][data-list="${key}"][data-index="${target}"][data-dir="${direction}"]`);
+    if (nextButton) focusWithoutScroll(nextButton);
+  }
+}
+
+function waitForUi() {
+  return new Promise((resolve) => window.requestAnimationFrame(() => resolve(true)));
+}
+
+/* ---------- Gestión de fotos ---------- */
+
+function setPhotoError(message) {
+  const box = $("#photo-error");
+  if (!message) {
+    box.hidden = true;
+    box.textContent = "";
+  } else {
+    box.textContent = message;
+    box.hidden = false;
+  }
+}
+
+function showPhotoError(message) {
+  setPhotoError(message);
+  announce(message, { tone: "error", timeout: 5500 });
+}
+
+function buildPhotoRow(photo, index) {
+  const url = resolvePhotoUrl(photo, state.config);
+  const image = el("img", { class: "photo-row__thumb", src: url, alt: "", loading: "lazy", decoding: "async" });
+  image.addEventListener("error", () => image.classList.add("is-broken"), { once: true });
+
+  const top = el(
+    "div",
+    { class: "photo-row__top" },
+    el(
+      "div",
+      { class: "photo-row__heading" },
+      el("p", { class: "photo-row__meta", text: categoryLabel(photo.category) }),
+      el("h3", { class: "photo-row__title", text: photo.title }),
+    ),
+    index === 0
+      ? el("span", { class: "photo-row__badge photo-row__badge--cover" }, icon("cover", { size: 14 }), "Portada")
+      : el("span", { class: "photo-row__badge", text: `#${index + 1}` }),
+  );
+
+  const actions = el(
+    "div",
+    { class: "photo-row__actions" },
+    el(
+      "button",
+      { class: "button button--outline button--sm", type: "button", dataset: { photoAction: "edit", photoId: photo.id } },
+      icon("edit", { size: 16 }),
+      "Editar",
+    ),
+    actionButton("arrowUp", `Subir foto: ${photo.title}`, { photoAction: "move", dir: "-1", photoId: photo.id }, { disabled: index === 0 }),
+    actionButton("arrowDown", `Bajar foto: ${photo.title}`, { photoAction: "move", dir: "1", photoId: photo.id }, {
+      disabled: index === state.photos.length - 1,
+    }),
+    index > 0 ? actionButton("cover", "Usar como portada", { photoAction: "cover", photoId: photo.id }) : null,
+  );
+
+  return el(
+    "article",
+    { class: "photo-row", dataset: { photoId: photo.id } },
+    image,
+    el(
+      "div",
+      { class: "photo-row__body" },
+      top,
+      el("p", { class: "photo-row__desc", text: photo.description }),
+      actions,
+    ),
+  );
+}
+
+function applyPhotoBusyState() {
+  const list = $("#photo-list");
+  if (list) list.inert = state.photoBusy;
+  const add = $("#add-photo-button");
+  if (add) add.disabled = state.photoBusy || state.photos.length >= MAX_PHOTOS;
+  const panel = $("#panel-galeria");
+  if (panel) panel.setAttribute("aria-busy", String(state.photoBusy));
+}
+
+function renderPhotoManager() {
+  const list = $("#photo-list");
+  const count = $("#photo-count");
+  if (!list || !count) return;
+  count.textContent = `${state.photos.length} ${state.photos.length === 1 ? "foto" : "fotos"}`;
+  if (!state.photos.length) {
+    setChildren(
+      list,
+      el(
+        "div",
+        { class: "photo-empty" },
+        el("span", { class: "icon-slot", "aria-hidden": "true" }, icon("image", { size: 28 })),
+        el("strong", { text: "Todavía no hay fotos." }),
+        el("p", { text: "Agregá la primera desde “Agregar foto”. Podés elegir una imagen de la galería del teléfono o tomar una en el momento." }),
+      ),
+    );
+  } else {
+    setChildren(list, ...state.photos.map((photo, index) => buildPhotoRow(photo, index)));
+  }
+  applyPhotoBusyState();
+}
+
+function setPhotoBusy(busy) {
+  state.photoBusy = busy;
+  applyPhotoBusyState();
+}
+
+function setPhotoDialogBusy(busy) {
+  state.photoDialogBusy = busy;
+  const save = $("#photo-save");
+  save.disabled = busy;
+  save.setAttribute("aria-busy", String(busy));
+  save.textContent = busy ? "Procesando…" : state.photoDraft?.mode === "edit" ? "Guardar cambios" : "Agregar foto";
+  $("#photo-cancel").disabled = busy;
+  $("#photo-close").disabled = busy;
+  $("#photo-file").disabled = busy;
+  $("#photo-category").disabled = busy;
+  $("#photo-title").disabled = busy;
+  $("#photo-description").disabled = busy;
+}
+
+function resetPhotoDraft() {
+  if (state.photoDraft?.previewUrl) URL.revokeObjectURL(state.photoDraft.previewUrl);
+  state.photoDraft = null;
+  setPhotoError("");
+  const image = $("#photo-preview-image");
+  image.removeAttribute("src");
+  image.hidden = true;
+  $("#photo-preview-empty").hidden = false;
+}
+
+function updatePhotoPreview() {
+  const image = $("#photo-preview-image");
+  const empty = $("#photo-preview-empty");
+  let url = "";
+  if (state.photoDraft?.previewUrl) url = state.photoDraft.previewUrl;
+  else if (state.photoDraft?.mode === "edit" && state.photoDraft.existing) {
+    url = resolvePhotoUrl(state.photoDraft.existing, state.config);
+  }
+  if (url) {
+    image.src = url;
+    image.hidden = false;
+    empty.hidden = true;
+  } else {
+    image.removeAttribute("src");
+    image.hidden = true;
+    empty.hidden = false;
+  }
+  const fileName = $("#photo-file-name");
+  if (fileName) {
+    fileName.textContent =
+      state.photoDraft?.file?.name || (state.photoDraft?.mode === "edit" ? "Conservar la foto actual" : "Ningún archivo seleccionado");
+  }
+}
+
+function openPhotoDialog(mode, photoId = null) {
+  if (state.photoBusy) return;
+  const existing = photoId ? state.photos.find((photo) => photo.id === photoId) ?? null : null;
+  if (mode === "edit" && !existing) return;
+  if (mode === "add" && state.photos.length >= MAX_PHOTOS) {
+    announce(`Llegaste al máximo de ${MAX_PHOTOS} fotos. Eliminá alguna para agregar otra.`, { tone: "error" });
+    return;
+  }
+  resetPhotoDraft();
+  state.photoDraft = { mode, id: existing?.id ?? null, existing, file: null, previewUrl: "" };
+  photoFileSequence += 1;
+  $("#photo-form").reset();
+  $("#photo-category").value = existing?.category ?? CATEGORY_IDS[0];
+  $("#photo-title").value = existing?.title ?? "";
+  $("#photo-description").value = existing?.description ?? "";
+  $("#photo-dialog-title").textContent = mode === "edit" ? "Editar foto" : "Agregar foto";
+  $("#photo-save").textContent = mode === "edit" ? "Guardar cambios" : "Agregar foto";
+  const deleteButton = $("#photo-delete");
+  if (deleteButton) deleteButton.hidden = mode !== "edit";
+  updatePhotoPreview();
+  const dialog = $("#photo-dialog");
+  if (!dialog.open) dialog.showModal();
+  lockScroll(true);
+  window.requestAnimationFrame(() => {
+    focusWithoutScroll(mode === "edit" ? $("#photo-title") : $("#photo-file"));
+  });
+}
+
+function requestClosePhotoDialog() {
+  if (state.photoDialogBusy) return;
+  const dialog = $("#photo-dialog");
+  if (dialog.open) dialog.close();
+}
+
+function clearPhotoFile() {
+  photoFileSequence += 1;
+  if (state.photoDraft) {
+    if (state.photoDraft.previewUrl) URL.revokeObjectURL(state.photoDraft.previewUrl);
+    state.photoDraft.file = null;
+    state.photoDraft.previewUrl = "";
+  }
+  $("#photo-file").value = "";
+  updatePhotoPreview();
+}
+
+async function handlePhotoFileChange() {
+  setPhotoError("");
+  const input = $("#photo-file");
+  const file = input.files?.[0] ?? null;
+  if (!file) {
+    clearPhotoFile();
+    return;
+  }
+  const token = ++photoFileSequence;
+  const validation = await validateImageFile(file);
+  if (token !== photoFileSequence) return;
+  if (!validation.ok) {
+    clearPhotoFile();
+    showPhotoError(describeImageError(validation.code));
+    $("#photo-file").focus();
+    return;
+  }
+  if (!state.photoDraft) return;
+  if (state.photoDraft.previewUrl) URL.revokeObjectURL(state.photoDraft.previewUrl);
+  state.photoDraft.file = file;
+  state.photoDraft.previewUrl = URL.createObjectURL(file);
+  updatePhotoPreview();
+}
+
+function newStoragePath(extension) {
+  if (!globalThis.crypto || typeof globalThis.crypto.randomUUID !== "function") {
+    throw Object.assign(new Error("No se pudo generar el nombre del archivo."), { code: "uuid" });
+  }
+  return `${globalThis.crypto.randomUUID()}.${extension}`;
+}
+
+function nextPhotoOrder() {
+  return state.photos.reduce((max, photo) => Math.max(max, Number(photo.sort_order) || 0), -1) + 1;
+}
+
+async function uploadPreparedPhoto(prepared) {
+  if (state.demo) {
+    await wait(160);
+    const objectUrl = URL.createObjectURL(prepared.blob);
+    demoBlobUrls.add(objectUrl);
+    return objectUrl;
+  }
+  const path = newStoragePath(prepared.ext);
+  const { error } = await state.client.storage.from(PHOTO_BUCKET).upload(path, prepared.blob, {
+    contentType: prepared.mime,
+    cacheControl: "31536000",
+    upsert: false,
+  });
+  if (error) throw Object.assign(new Error("upload"), { code: "upload" });
+  return path;
+}
+
+async function removeStoredPhotos(paths) {
+  if (!Array.isArray(paths) || paths.length === 0) return true;
+  try {
+    const { error } = await state.client.storage.from(PHOTO_BUCKET).remove(paths);
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+function photoErrorMessage(error) {
+  const code = error?.code;
+  if (code === "upload") return "No se pudo subir la imagen a Storage. Verificá que el bucket y sus políticas estén creados.";
+  if (code === "upload_record") {
+    return error?.cleanupFailed
+      ? "No se pudo guardar la ficha de la foto. El archivo subido quedó en Storage; podés limpiarlo desde Supabase."
+      : "La imagen se subió, pero no se pudo guardar su ficha. Intentá de nuevo.";
+  }
+  if (code === "update_record") {
+    return error?.cleanupFailed
+      ? "No se pudo actualizar la ficha de la foto. El archivo nuevo quedó en Storage; podés limpiarlo desde Supabase."
+      : "No se pudo actualizar la ficha de la foto. Tus cambios no se guardaron.";
+  }
+  if (code === "delete_record") return "No se pudo eliminar la foto. Intentá nuevamente.";
+  if (code === "reorder") return "No se pudo guardar el nuevo orden. La lista quedó como estaba.";
+  if (code === "data") return "No pudimos cargar las fotos desde Supabase. Revisá tu conexión.";
+  return "No pudimos completar la operación con la foto. Intentá nuevamente.";
+}
+
+async function handlePhotoSubmit(event) {
+  event.preventDefault();
+  if (state.photoDialogBusy || !state.photoDraft) return;
+  setPhotoError("");
+  const draft = state.photoDraft;
+  const category = $("#photo-category").value;
+  const title = cleanLine($("#photo-title").value, LIMITS.photoTitle);
+  const description = cleanText($("#photo-description").value, LIMITS.photoDescription);
+  const file = draft.file;
+
+  if (draft.mode === "add" && !file) {
+    showPhotoError("Elegí una imagen JPEG, PNG, WebP o AVIF para agregar.");
+    $("#photo-file").focus();
+    return;
+  }
+  if (!CATEGORY_IDS.includes(category)) {
+    showPhotoError("Elegí una categoría válida para la foto.");
+    $("#photo-category").focus();
+    return;
+  }
+  if (!title) {
+    showPhotoError("Escribe un título para identificar la foto en la galería.");
+    $("#photo-title").focus();
+    return;
+  }
+  if (title.length > LIMITS.photoTitle) {
+    showPhotoError(`El título admite hasta ${LIMITS.photoTitle} caracteres.`);
+    $("#photo-title").focus();
+    return;
+  }
+  if (!description) {
+    showPhotoError("Escribe una descripción: se muestra debajo del título.");
+    $("#photo-description").focus();
+    return;
+  }
+  if (description.length > LIMITS.photoDescription) {
+    showPhotoError(`La descripción admite hasta ${LIMITS.photoDescription} caracteres.`);
+    $("#photo-description").focus();
+    return;
+  }
+
+  setPhotoDialogBusy(true);
+  let prepared = null;
+  let cleanupFailed = false;
+  try {
+    if (file) {
+      prepared = await prepareImageForUpload(file);
+      if (!prepared.ok) {
+        showPhotoError(describeImageError(prepared.code));
+        return;
+      }
+    }
+
+    if (draft.mode === "add") {
+      if (state.demo) {
+        await wait(220);
+        const objectUrl = URL.createObjectURL(prepared.blob);
+        demoBlobUrls.add(objectUrl);
+        state.photos.push({
+          id: newId("photo"),
+          storage_path: "",
+          demoUrl: objectUrl,
+          category,
+          title,
+          description,
+          sort_order: nextPhotoOrder(),
+          created_at: new Date().toISOString(),
+        });
+      } else {
+        const path = await uploadPreparedPhoto(prepared);
+        const { data: inserted, error } = await state.client
+          .from("photos")
+          .insert({ storage_path: path, category, title, description, sort_order: nextPhotoOrder() })
+          .select("id,storage_path,category,title,description,sort_order,created_at")
+          .single();
+        if (error || !inserted) {
+          const cleaned = await removeStoredPhotos([path]);
+          throw Object.assign(new Error("insert"), { code: "upload_record", cleanupFailed: !cleaned });
+        }
+        const photo = normalizePhotoRow(inserted);
+        if (!photo) {
+          const cleaned = await removeStoredPhotos([path]);
+          throw Object.assign(new Error("insert"), { code: "upload_record", cleanupFailed: !cleaned });
+        }
+        state.photos.push(photo);
+      }
+      state.photos = sortPhotos(state.photos);
+      renderPhotoManager();
+      $("#photo-dialog").close();
+      announce(state.demo ? "Foto agregada a la demostración local." : "Foto agregada a la galería.", { timeout: 4000 });
+      return;
+    }
+
+    const existing = draft.existing;
+    if (!existing) return;
+
+    if (state.demo) {
+      await wait(220);
+      existing.category = category;
+      existing.title = title;
+      existing.description = description;
+      if (prepared) {
+        const previousUrl = existing.demoUrl;
+        const objectUrl = URL.createObjectURL(prepared.blob);
+        demoBlobUrls.add(objectUrl);
+        existing.demoUrl = objectUrl;
+        existing.storage_path = "";
+        if (previousUrl?.startsWith("blob:")) {
+          URL.revokeObjectURL(previousUrl);
+          demoBlobUrls.delete(previousUrl);
+        }
+      }
+    } else if (prepared) {
+      const path = await uploadPreparedPhoto(prepared);
+      const previousPath = existing.storage_path;
+      const { data: updated, error } = await state.client
+        .from("photos")
+        .update({ storage_path: path, category, title, description })
+        .eq("id", existing.id)
+        .select("id,storage_path,category,title,description,sort_order,created_at")
+        .single();
+      if (error || !updated) {
+        const cleaned = await removeStoredPhotos([path]);
+        throw Object.assign(new Error("update"), { code: "update_record", cleanupFailed: !cleaned });
+      }
+      const photo = normalizePhotoRow(updated);
+      if (!photo) throw Object.assign(new Error("update"), { code: "update_record" });
+      Object.assign(existing, photo);
+      if (previousPath && previousPath !== path) {
+        cleanupFailed = !(await removeStoredPhotos([previousPath]));
+      }
+    } else {
+      const { data: updated, error } = await state.client
+        .from("photos")
+        .update({ category, title, description })
+        .eq("id", existing.id)
+        .select("id,storage_path,category,title,description,sort_order,created_at")
+        .single();
+      if (error || !updated) throw Object.assign(new Error("update"), { code: "update_record" });
+      const photo = normalizePhotoRow(updated);
+      if (!photo) throw Object.assign(new Error("update"), { code: "update_record" });
+      Object.assign(existing, photo);
+    }
+
+    renderPhotoManager();
+    $("#photo-dialog").close();
+    if (cleanupFailed) {
+      announce("Foto actualizada, pero el archivo anterior no se pudo borrar de Storage. Podés limpiarlo desde Supabase.", {
+        tone: "error",
+        timeout: 6500,
+      });
+    } else {
+      announce(state.demo ? "Cambios de la foto aplicados en la demostración." : "Foto actualizada. La landing ya muestra los cambios al recargar.", { timeout: 4200 });
+    }
+  } catch (error) {
+    showPhotoError(photoErrorMessage(error));
+  } finally {
+    setPhotoDialogBusy(false);
+  }
+}
+
+async function movePhoto(photoId, targetIndex, { cover = false } = {}) {
+  if (state.photoBusy) return;
+  const from = state.photos.findIndex((photo) => photo.id === photoId);
+  if (from < 0) return;
+  const to = cover ? 0 : Math.max(0, Math.min(state.photos.length - 1, targetIndex));
+  if (from === to) return;
+  const next = state.photos.map((photo) => ({ ...photo }));
+  const [moved] = next.splice(from, 1);
+  next.splice(to, 0, moved);
+  next.forEach((photo, index) => {
+    photo.sort_order = index;
+  });
+
+  setPhotoBusy(true);
+  try {
+    if (!state.demo) {
+      const { error } = await state.client.rpc("reorder_photos", { p_ids: next.map((photo) => photo.id) });
+      if (error) throw Object.assign(new Error(String(error.message ?? "reorder")), { code: "reorder" });
+    } else {
+      await wait(150);
+    }
+    state.photos = next;
+    renderPhotoManager();
+    announce(cover ? "Portada actualizada. La landing la mostrará al recargar." : "Orden de las fotos actualizado.", { timeout: 3800 });
+  } catch (error) {
+    if (String(error?.message ?? "").includes("invalid_order")) {
+      try {
+        const { data, error: loadError } = await state.client
+          .from("photos")
+          .select("id,storage_path,category,title,description,sort_order,created_at")
+          .order("sort_order", { ascending: true })
+          .order("created_at", { ascending: true });
+        if (loadError) throw loadError;
+        state.photos = sortPhotos((data ?? []).map((row) => normalizePhotoRow(row)).filter(Boolean));
+        renderPhotoManager();
+        announce("La galería cambió en otra pestaña. Recargamos las fotos; revisá el orden y volvé a intentar.", { tone: "error", timeout: 6500 });
+      } catch {
+        announce(photoErrorMessage(error), { tone: "error", timeout: 5000 });
+      }
+    } else {
+      announce(photoErrorMessage(error), { tone: "error", timeout: 5000 });
+    }
+  } finally {
+    setPhotoBusy(false);
+  }
+}
+
+async function deletePhoto(photoId) {
+  if (state.photoBusy) return;
+  const photo = state.photos.find((item) => item.id === photoId);
+  if (!photo) return;
+  setPhotoBusy(true);
+  let cleanupFailed = false;
+  try {
+    if (state.demo) {
+      await wait(180);
+      if (photo.demoUrl?.startsWith("blob:")) {
+        URL.revokeObjectURL(photo.demoUrl);
+        demoBlobUrls.delete(photo.demoUrl);
+      }
+    } else {
+      const { error } = await state.client.from("photos").delete().eq("id", photo.id);
+      if (error) throw Object.assign(new Error("delete"), { code: "delete_record" });
+      if (photo.storage_path) {
+        const { error: cleanupError } = await state.client.storage.from(PHOTO_BUCKET).remove([photo.storage_path]);
+        cleanupFailed = Boolean(cleanupError);
+      }
+    }
+    state.photos = state.photos.filter((item) => item.id !== photoId);
+    renderPhotoManager();
+    const dialog = $("#photo-dialog");
+    if (dialog.open) dialog.close();
+    announce(
+      cleanupFailed
+        ? "Foto eliminada de la galería. El archivo anterior quedó en Storage; podés limpiarlo desde Supabase."
+        : "Foto eliminada de la galería.",
+      { tone: cleanupFailed ? "error" : "info", timeout: cleanupFailed ? 6000 : 3500 },
+    );
+  } catch (error) {
+    showPhotoError(photoErrorMessage(error));
+  } finally {
+    setPhotoBusy(false);
+  }
+}
+
+function openConfirmDialog({ title, message, acceptLabel = "Eliminar", onAccept }) {
+  state.confirmAction = onAccept;
+  $("#confirm-title").textContent = title;
+  $("#confirm-message").textContent = message;
+  $("#confirm-accept").textContent = acceptLabel;
+  const dialog = $("#confirm-dialog");
+  if (!dialog.open) dialog.showModal();
+}
+
+function closeConfirmDialog() {
+  const dialog = $("#confirm-dialog");
+  if (dialog.open) dialog.close();
+}
+
+function bindPhotoDialog() {
+  const dialog = $("#photo-dialog");
+  $("#photo-close").addEventListener("click", requestClosePhotoDialog);
+  $("#photo-cancel").addEventListener("click", requestClosePhotoDialog);
+  $("#photo-pick-button").addEventListener("click", () => {
+    if (!state.photoDialogBusy) $("#photo-file").click();
+  });
+  $("#photo-form").addEventListener("submit", handlePhotoSubmit);
+  $("#photo-file").addEventListener("change", handlePhotoFileChange);
+  $("#photo-delete").addEventListener("click", () => {
+    const draft = state.photoDraft;
+    if (!draft || draft.mode !== "edit" || !draft.existing || state.photoDialogBusy) return;
+    const photo = draft.existing;
+    openConfirmDialog({
+      title: "Eliminar foto",
+      message: `¿Eliminar “${photo.title}”? Se quitará de la galería pública y del almacenamiento. Esta acción no se puede deshacer.`,
+      acceptLabel: "Eliminar foto",
+      onAccept: async () => {
+        await deletePhoto(photo.id);
+      },
+    });
+  });
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) requestClosePhotoDialog();
+  });
+  dialog.addEventListener("cancel", (event) => {
+    if (state.photoDialogBusy) event.preventDefault();
+  });
+  dialog.addEventListener("close", () => {
+    resetPhotoDraft();
+    lockScroll(false);
+  });
+}
+
+function bindConfirmDialog() {
+  const dialog = $("#confirm-dialog");
+  $("#confirm-cancel").addEventListener("click", closeConfirmDialog);
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) closeConfirmDialog();
+  });
+  dialog.addEventListener("close", () => {
+    state.confirmAction = null;
+  });
+  $("#confirm-accept").addEventListener("click", async () => {
+    const action = state.confirmAction;
+    if (!action) return;
+    const accept = $("#confirm-accept");
+    const cancel = $("#confirm-cancel");
+    accept.disabled = true;
+    cancel.disabled = true;
+    try {
+      await action();
+    } finally {
+      accept.disabled = false;
+      cancel.disabled = false;
+      closeConfirmDialog();
+    }
+  });
+}
+
+/* ---------- Eventos ---------- */
+
+function bindEvents() {
+  for (const tab of $$(".admin-tab")) {
+    tab.addEventListener("click", () => activateTab(tab.dataset.tab));
+  }
+  $("#admin-tabs").addEventListener("keydown", (event) => {
+    const current = document.activeElement instanceof HTMLElement ? document.activeElement.closest(".admin-tab") : null;
+    if (!current) return;
+    let index = TABS.indexOf(current.dataset.tab);
+    if (event.key === "ArrowRight") index = (index + 1) % TABS.length;
+    else if (event.key === "ArrowLeft") index = (index - 1 + TABS.length) % TABS.length;
+    else if (event.key === "Home") index = 0;
+    else if (event.key === "End") index = TABS.length - 1;
+    else return;
+    event.preventDefault();
+    activateTab(TABS[index], { focus: true });
+  });
+
+  const form = $("#content-form");
+  form.addEventListener("input", handleModelInput);
+  form.addEventListener("submit", handleSaveContent);
+  form.addEventListener("click", async (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target) return;
+    const listButton = target.closest("[data-list-action]");
+    if (listButton) {
+      await handleListAction(listButton);
+      return;
+    }
+    const addPhoto = target.closest("#add-photo-button");
+    if (addPhoto) {
+      openPhotoDialog("add");
+      return;
+    }
+    const photoButton = target.closest("[data-photo-action]");
+    if (!photoButton || state.photoBusy) return;
+    const photoId = photoButton.dataset.photoId;
+    const index = state.photos.findIndex((photo) => photo.id === photoId);
+    if (index < 0) return;
+    if (photoButton.dataset.photoAction === "edit") openPhotoDialog("edit", photoId);
+    else if (photoButton.dataset.photoAction === "move") await movePhoto(photoId, index + Number(photoButton.dataset.dir));
+    else if (photoButton.dataset.photoAction === "cover") await movePhoto(photoId, 0, { cover: true });
+  });
+
+  $("#discard-button").addEventListener("click", handleDiscard);
+  $("#logout-button").addEventListener("click", handleLogout);
+  $("#login-form").addEventListener("submit", handleLogin);
+  $("#toggle-password").addEventListener("click", () => {
+    const input = $("#login-password");
+    const button = $("#toggle-password");
+    const showing = input.type === "text";
+    input.type = showing ? "password" : "text";
+    button.textContent = showing ? "Mostrar" : "Ocultar";
+    button.setAttribute("aria-label", showing ? "Mostrar contraseña" : "Ocultar contraseña");
+    button.setAttribute("aria-pressed", String(!showing));
+  });
+  $("#login-email").addEventListener("input", () => showLoginError(""));
+  $("#login-password").addEventListener("input", () => showLoginError(""));
+
+  bindPhotoDialog();
+  bindConfirmDialog();
+
+  window.addEventListener("beforeunload", (event) => {
+    if (!state.workspaceActive || !isDirty()) return;
+    event.preventDefault();
+    event.returnValue = "";
+  });
+}
+
+/* ---------- Arranque ---------- */
+
+async function init() {
+  initIcons();
+  buildPanels();
+  bindEvents();
+  state.config = readConfig();
+  if (state.config.invalid) {
+    applyBrandLabels();
+    showView("fatal");
+    return;
+  }
+  applyBrandLabels();
+  if (state.config.demo) {
+    $("#demo-link").hidden = false;
+    const wantsDemo = new URLSearchParams(window.location.search).get("demo") === "1";
+    if (wantsDemo) await startDemoWorkspace();
+    else showView("setup");
+    return;
+  }
+
+  const library = globalThis.supabase;
+  if (!library || typeof library.createClient !== "function") {
+    showView("fatal");
+    return;
+  }
+  state.client = library.createClient(state.config.supabaseUrl, state.config.supabaseKey, {
+    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
+  });
+  state.client.auth.onAuthStateChange((event, session) => {
+    if (event === "SIGNED_OUT" && state.workspaceActive) handleSignedOut();
+    else if (event === "SIGNED_IN" && session && !state.workspaceActive) enterWorkspace(session);
+  });
+
+  try {
+    const { data, error } = await state.client.auth.getSession();
+    if (error) {
+      showView("login");
+      showLoginError("No pudimos comprobar tu sesión. Volvé a intentar.");
+      return;
+    }
+    if (data.session) await enterWorkspace(data.session);
+    else showView("login");
+  } catch {
+    showView("login");
+    showLoginError("No pudimos conectar con Supabase. Revisá tu conexión.");
+  }
+}
+
+init();

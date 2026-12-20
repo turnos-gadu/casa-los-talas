@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>Casa Los Talas · Alquiler temporario</title>
+    <meta name="description" content="Una casa para bajar el ritmo. Conocé los ambientes, el equipamiento y cómo comunicarte con el anfitrión.">
+    <meta name="theme-color" content="#FAF9F6">
+    <meta property="og:title" content="Casa Los Talas · Alquiler temporario">
+    <meta property="og:description" content="Una casa para bajar el ritmo. Conocé los ambientes, el equipamiento y cómo comunicarte con el anfitrión.">
+    <meta property="og:type" content="website">
+    <link rel="icon" href="./assets/img/favicon.svg" type="image/svg+xml">
+    <link rel="preload" href="./assets/fonts/BodoniModa-Variable.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="./css/tokens.css">
+    <link rel="stylesheet" href="./css/site.css">
+  </head>
+  <body class="site-body">
+    <a class="skip-link" href="#contenido">Saltar al contenido</a>
+
+    <div id="demo-banner" class="demo-banner" role="note" hidden>
+      <div class="wrap demo-banner__inner">
+        <strong>Contenido de demostración</strong>
+        <span>Las fotos, los datos y el número de contacto son de ejemplo.</span>
+      </div>
+    </div>
+
+    <main id="contenido" class="site-main" hidden>
+      <section class="hero" id="inicio" aria-labelledby="hero-title">
+        <div class="hero__media" aria-hidden="true">
+          <img id="hero-image" class="hero__image" alt="Fachada de la casa" decoding="async" fetchpriority="high">
+        </div>
+        <div class="hero__veil" aria-hidden="true"></div>
+
+        <header class="site-header">
+          <a class="brand brand--light" href="#inicio">
+            <span class="brand__glyph" aria-hidden="true">
+              <svg viewBox="0 0 40 40" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M6 34V15L20 5l14 10v19M13 34V22a7 7 0 0 1 14 0v12M20 15v7"></path>
+              </svg>
+            </span>
+            <span class="brand__text">
+              <span class="brand__name" data-brand-name>Casa Los Talas</span>
+              <span class="brand__tagline" data-brand-tagline>Alquiler temporario</span>
+            </span>
+          </a>
+          <nav class="site-nav" aria-label="Secciones de la casa">
+            <a href="#casa">La casa</a>
+            <a href="#galeria">Galería</a>
+            <a href="#equipamiento">Equipamiento</a>
+            <a href="#entorno">Entorno</a>
+            <a href="#contacto">Contacto</a>
+          </nav>
+          <button id="menu-open" class="menu-toggle" type="button" aria-haspopup="dialog" aria-controls="mobile-menu" aria-expanded="false">
+            <span>Menú</span>
+            <span class="icon-slot" data-icon="menu" aria-hidden="true"></span>
+          </button>
+        </header>
+
+        <div class="hero__content wrap">
+          <div class="hero__copy">
+            <h1 id="hero-title" class="hero__title"></h1>
+            <p class="hero__zone">
+              <span class="icon-slot" data-icon="pin" aria-hidden="true"></span>
+              <span id="hero-zone"></span>
+            </p>
+            <p id="hero-description" class="hero__description"></p>
+            <p id="hero-price" class="hero__price" hidden></p>
+            <div class="hero__actions">
+              <a id="explore-link" class="button button--cream" href="#galeria">
+                Explorar la casa
+                <span class="icon-slot" data-icon="arrowRight" aria-hidden="true"></span>
+              </a>
+              <a id="hero-whatsapp" class="button button--ghost-light" href="#contacto" target="_blank" rel="noopener noreferrer" data-whatsapp-cta hidden>
+                Consultar por WhatsApp
+                <span class="icon-slot" data-icon="whatsapp" aria-hidden="true"></span>
+              </a>
+            </div>
+          </div>
+          <p class="hero__scroll" aria-hidden="true">
+            <span>Deslizá para recorrer</span>
+            <span class="hero__scroll-line"></span>
+          </p>
+        </div>
+      </section>
+
+      <section id="facts-band" class="factsheet-band" aria-label="Datos principales de la casa">
+        <div class="wrap">
+          <dl id="facts" class="factsheet"></dl>
+        </div>
+      </section>
+
+      <section class="section about" id="casa" aria-labelledby="about-title">
+        <div class="wrap about__grid">
+          <div>
+            <h2 id="about-title" class="display-md"></h2>
+          </div>
+          <div class="about__copy">
+            <div id="about-body" class="prose"></div>
+            <a class="text-link" href="#galeria">
+              Descubrir cada ambiente
+              <span class="icon-slot" data-icon="arrowRight" aria-hidden="true"></span>
+            </a>
+          </div>
+        </div>
+      </section>
+
+      <section class="section gallery" id="galeria" aria-labelledby="gallery-title">
+        <div class="wrap">
+          <header class="section-heading">
+            <h2 id="gallery-title" class="display-md"></h2>
+            <p id="gallery-intro"></p>
+          </header>
+
+          <div class="gallery__toolbar">
+            <div id="gallery-filters" class="gallery__filters" role="group" aria-label="Filtrar fotos por ambiente"></div>
+            <div class="gallery__controls">
+              <span id="gallery-status" class="gallery__status" role="status" aria-live="polite"></span>
+              <button id="gallery-prev" class="icon-button" type="button" aria-label="Ver fotos anteriores" aria-controls="gallery-track">
+                <span class="icon-slot" data-icon="arrowLeft" aria-hidden="true"></span>
+              </button>
+              <button id="gallery-next" class="icon-button" type="button" aria-label="Ver más fotos" aria-controls="gallery-track">
+                <span class="icon-slot" data-icon="arrowRight" aria-hidden="true"></span>
+              </button>
+            </div>
+          </div>
+
+          <div id="gallery-viewport" class="gallery__viewport" tabindex="0" role="region" aria-roledescription="carrusel" aria-label="Fotos de la casa">
+            <ul id="gallery-track" class="gallery__track"></ul>
+          </div>
+          <div id="gallery-empty" class="gallery-empty" hidden></div>
+        </div>
+      </section>
+
+      <section class="section equipment" id="equipamiento" aria-labelledby="equipment-title">
+        <div class="wrap">
+          <header class="section-heading section-heading--dark">
+            <h2 id="equipment-title" class="display-md"></h2>
+            <p id="equipment-intro"></p>
+          </header>
+          <div id="equipment-content"></div>
+        </div>
+      </section>
+
+      <section class="section location" id="entorno" aria-labelledby="location-title">
+        <div class="wrap location__grid">
+          <div class="location__copy">
+            <h2 id="location-title" class="display-md"></h2>
+            <p id="location-intro"></p>
+            <ul id="nearby-list" class="nearby"></ul>
+            <a id="map-link" class="text-link" href="#" target="_blank" rel="noopener noreferrer" hidden>
+              Abrir en Google Maps
+              <span class="icon-slot" data-icon="external" aria-hidden="true"></span>
+            </a>
+          </div>
+          <div id="map-embed" class="map-embed"></div>
+        </div>
+      </section>
+
+      <section class="section contact" id="contacto" aria-labelledby="contact-title">
+        <div class="wrap contact__grid">
+          <div class="contact__copy">
+            <h2 id="contact-title" class="display-md"></h2>
+            <p id="contact-intro"></p>
+          </div>
+          <div class="contact__card">
+            <p class="contact__label">Contacto directo</p>
+            <p id="contact-phone-display" class="contact__phone"></p>
+            <p id="contact-unavailable" class="contact__unavailable" hidden>El número de contacto se está terminando de configurar.</p>
+            <div class="contact__actions">
+              <a id="contact-call" class="button button--cream" href="#" hidden>
+                <span class="icon-slot" data-icon="phone" aria-hidden="true"></span>
+                Llamar ahora
+              </a>
+              <button id="contact-copy" class="button button--outline-light" type="button" hidden>
+                <span class="icon-slot" data-icon="copy" aria-hidden="true"></span>
+                Copiar número
+              </button>
+              <a id="contact-whatsapp" class="button button--outline-light" href="#" target="_blank" rel="noopener noreferrer" data-whatsapp-cta hidden>
+                <span class="icon-slot" data-icon="whatsapp" aria-hidden="true"></span>
+                Escribir por WhatsApp
+              </a>
+            </div>
+            <p class="contact__note">Respondemos personalmente. Contanos fechas, cantidad de personas y cualquier duda sobre la casa.</p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer id="site-footer" class="site-footer" hidden>
+      <div class="wrap footer__top">
+        <div>
+          <p class="footer__brand" data-brand-name>Casa Los Talas</p>
+          <p class="footer__tagline" data-brand-tagline>Alquiler temporario</p>
+        </div>
+        <nav class="footer__nav" aria-label="Enlaces del pie">
+          <a href="#casa">La casa</a>
+          <a href="#galeria">Galería</a>
+          <a href="#equipamiento">Equipamiento</a>
+          <a href="#entorno">Entorno</a>
+          <a href="#contacto">Contacto</a>
+        </nav>
+      </div>
+      <div class="wrap footer__bottom">
+        <p>© <span id="footer-year"></span> <span data-brand-name>Casa Los Talas</span>. Todos los derechos reservados.</p>
+        <a href="#inicio">Volver arriba <span class="icon-slot" data-icon="arrowUp" aria-hidden="true"></span></a>
+      </div>
+    </footer>
+
+    <a id="whatsapp-float" class="whatsapp-float" href="#contacto" target="_blank" rel="noopener noreferrer" aria-label="Consultar por WhatsApp" data-whatsapp-cta hidden>
+      <span class="whatsapp-float__label">Consultar</span>
+      <span class="icon-slot" data-icon="whatsapp" aria-hidden="true"></span>
+    </a>
+
+    <dialog id="mobile-menu" class="mobile-menu" aria-labelledby="mobile-menu-title">
+      <div class="mobile-menu__inner">
+        <header class="mobile-menu__top">
+          <p id="mobile-menu-title" class="mobile-menu__brand" data-brand-name>Casa Los Talas</p>
+          <button id="menu-close" class="icon-button icon-button--ink" type="button" aria-label="Cerrar menú">
+            <span class="icon-slot" data-icon="close" aria-hidden="true"></span>
+          </button>
+        </header>
+        <nav class="mobile-menu__nav" aria-label="Secciones de la casa">
+          <a href="#casa" data-menu-close>La casa</a>
+          <a href="#galeria" data-menu-close>Galería</a>
+          <a href="#equipamiento" data-menu-close>Equipamiento</a>
+          <a href="#entorno" data-menu-close>Entorno</a>
+          <a href="#contacto" data-menu-close>Contacto</a>
+        </nav>
+        <div class="mobile-menu__foot">
+          <p data-brand-tagline>Alquiler temporario</p>
+          <a id="mobile-menu-whatsapp" class="button button--accent" href="#contacto" target="_blank" rel="noopener noreferrer" data-whatsapp-cta hidden>
+            Consultar por WhatsApp
+            <span class="icon-slot" data-icon="whatsapp" aria-hidden="true"></span>
+          </a>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="lightbox" class="lightbox" aria-labelledby="lightbox-title">
+      <div class="lightbox__inner">
+        <header class="lightbox__bar">
+          <span id="lightbox-count" class="lightbox__count"></span>
+          <button id="lightbox-close" class="lightbox__close" type="button">
+            Cerrar
+            <span class="icon-slot" data-icon="close" aria-hidden="true"></span>
+          </button>
+        </header>
+        <div class="lightbox__body">
+          <button id="lightbox-prev" class="lightbox__nav lightbox__nav--prev" type="button" aria-label="Foto anterior">
+            <span class="icon-slot" data-icon="chevronLeft" aria-hidden="true"></span>
+          </button>
+          <div id="lightbox-stage" class="lightbox__stage">
+            <img id="lightbox-image" class="lightbox__image" alt="Foto ampliada de la casa" draggable="false" decoding="async">
+            <p id="lightbox-error" class="lightbox__error" hidden>No pudimos cargar esta foto.</p>
+          </div>
+          <button id="lightbox-next" class="lightbox__nav lightbox__nav--next" type="button" aria-label="Foto siguiente">
+            <span class="icon-slot" data-icon="chevronRight" aria-hidden="true"></span>
+          </button>
+        </div>
+        <footer class="lightbox__caption">
+          <p id="lightbox-category" class="lightbox__category"></p>
+          <h2 id="lightbox-title" class="lightbox__title"></h2>
+          <p id="lightbox-description" class="lightbox__description"></p>
+          <p class="lightbox__hint">En el celular, deslizá la foto para recorrer la galería.</p>
+        </footer>
+      </div>
+    </dialog>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true" hidden>
+      <span id="toast-message"></span>
+    </div>
+
+    <div id="page-loader" class="page-loader" role="status" aria-live="polite">
+      <span class="page-loader__brand">Casa Los Talas</span>
+      <span class="page-loader__line" aria-hidden="true"></span>
+      <span class="page-loader__text">Preparando la casa…</span>
+    </div>
+
+    <section id="empty-state" class="state-screen state-screen--paper" aria-labelledby="empty-title" hidden>
+      <p class="state-screen__brand" data-brand-name>Casa Los Talas</p>
+      <h1 id="empty-title">La casa está tomando forma.</h1>
+      <p>Todavía no hay contenido publicado. Volvé a entrar en un rato.</p>
+    </section>
+
+    <section id="fatal-state" class="state-screen state-screen--paper" aria-labelledby="fatal-title" hidden>
+      <p class="state-screen__brand" data-brand-name>Casa Los Talas</p>
+      <h1 id="fatal-title">No pudimos abrir la casa.</h1>
+      <p>Revisá tu conexión y volvé a intentarlo. Si el problema sigue, escribile al anfitrión.</p>
+      <button id="retry-load" class="button button--accent" type="button">Volver a intentar</button>
+    </section>
+
+    <noscript>
+      <div class="noscript">
+        <p>Esta página necesita JavaScript para mostrar la galería y los datos actuales de la casa.</p>
+      </div>
+    </noscript>
+
+    <script defer src="./js/config.js"></script>
+    <script defer src="./js/vendor/supabase-js-2.120.1.js"></script>
+    <script type="module" src="./js/public.js"></script>
+  </body>
+</html>
