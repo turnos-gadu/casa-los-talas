@@ -1366,7 +1366,7 @@ a {
 /* Pie */
 
 .site-footer {
-  padding-block: var(--space-7) calc(var(--space-8) + env(safe-area-inset-bottom, 0px));
+  padding-block: var(--space-7) calc(var(--space-8) + 2rem + env(safe-area-inset-bottom, 0px));
   border-top: 1px solid var(--color-line-dark);
   background: var(--color-forest);
   color: var(--color-on-dark);
@@ -1400,7 +1400,7 @@ a {
 .footer__nav {
   display: flex;
   flex-wrap: wrap;
-  gap: 0 var(--space-5);
+  gap: 0.35rem var(--space-5);
   font-size: var(--text-sm);
   font-weight: var(--weight-medium);
 }
@@ -3851,6 +3851,14 @@ html {
   text-underline-offset: 0.18em;
 }
 
+@media (max-width: 719.98px) {
+  .footer__credit {
+    display: block;
+    margin: 0.2rem 0 0;
+    white-space: normal;
+  }
+}
+
 .lightbox__stage {
   padding: 0;
   border: 0;
@@ -3881,14 +3889,13 @@ html {
     right: calc(var(--page-gutter) * -1);
     left: calc(var(--page-gutter) * -1);
     z-index: 2;
-    min-height: calc(100vw * 0.625);
     gap: 0.28rem;
     max-width: none;
     margin: 0;
-    padding: clamp(0.7rem, 3.5vw, 1rem) var(--page-gutter) clamp(1.2rem, 5vw, 2rem);
+    padding: clamp(0.7rem, 3.5vw, 1rem) var(--page-gutter) clamp(1.1rem, 4.5vw, 1.8rem);
     border-radius: 0;
     color: var(--color-on-dark);
-    background: linear-gradient(180deg, rgba(8, 28, 22, 0.78) 0%, rgba(8, 28, 22, 0.55) 45%, rgba(8, 28, 22, 0.36) 75%, rgba(8, 28, 22, 0.14) 92%, rgba(8, 28, 22, 0) 100%);
+    background: linear-gradient(180deg, rgba(8, 28, 22, 0.82) 0%, rgba(8, 28, 22, 0.62) 50%, rgba(8, 28, 22, 0.44) 78%, rgba(8, 28, 22, 0.2) 93%, rgba(8, 28, 22, 0) 100%);
     box-shadow: none;
     text-shadow: 0 1px 18px rgba(8, 28, 22, 0.58);
   }
@@ -3905,10 +3912,12 @@ html {
   }
 
   .hero__description {
+    order: 2;
     max-width: 37ch;
-    color: rgba(246, 242, 232, 0.92);
-    font-size: clamp(0.92rem, 0.89rem + 0.18vw, 1rem);
-    line-height: 1.48;
+    margin: clamp(0.9rem, 3.4vw, 1.2rem) 0 0;
+    color: var(--color-text-soft);
+    font-size: clamp(0.95rem, 0.9rem + 0.25vw, 1.05rem);
+    line-height: 1.55;
   }
 
   .hero__price {
@@ -3921,10 +3930,10 @@ html {
   }
 
   .hero__actions {
-    order: 2;
+    order: 3;
     width: 100%;
     gap: 0.6rem;
-    margin: clamp(0.85rem, 3.2vw, 1.1rem) 0 0;
+    margin: clamp(0.75rem, 2.8vw, 1rem) 0 0;
   }
 }
 
@@ -3955,6 +3964,7 @@ html {
     min-width: 0;
     flex-direction: column;
     align-items: flex-start;
+    gap: 1rem;
     padding: clamp(1.25rem, 2.8vw, 2.5rem) clamp(1rem, 2.5vw, 2rem) clamp(1.25rem, 2.8vw, 2.5rem) 0;
   }
 
@@ -3963,10 +3973,20 @@ html {
   }
 
   .hero__copy {
-    max-width: none;
-    align-self: stretch;
-    margin: 0;
-    padding: 0;
+    display: contents;
+  }
+
+  .hero__description {
+    order: 1;
+  }
+
+  .hero__price {
+    order: 2;
+  }
+
+  .hero__actions {
+    order: 3;
+    margin-top: -0.65rem;
   }
 }
 
