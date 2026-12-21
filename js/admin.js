@@ -1,17 +1,23 @@
 import {
   AC_MODES,
-  CATEGORIES,
   CATEGORY_IDS,
   CONTENT_MAX_BYTES,
   LIMITS,
   MAX_PHOTOS,
+  MAX_CUSTOM_CATEGORIES,
   PHOTO_BUCKET,
+  CATEGORY_LABEL_MAX,
+  CATEGORY_SLUG_MAX,
   categoryLabel,
   cleanLine,
   cleanText,
   contentForAdmin,
+  getGalleryCategories,
+  isValidCategorySlug,
   looksLikeSecretKey,
   newId,
+  normalizeCategoryLabel,
+  normalizeCategorySlug,
   normalizePhotoRow,
   prepareContentForSave,
   resolvePhotoUrl,
@@ -27,6 +33,7 @@ import {
   defaultCropState,
   describeImageError,
   exportCroppedImage,
+  getMinCropZoom,
   renderCropPreview,
 } from "./images.js";
 
@@ -41,7 +48,7 @@ const TAB_COPY = {
   },
   galeria: {
     title: "Galería de fotos",
-    intro: "La primera foto de la lista es la portada. Podés subir, reemplazar, reordenar y eliminar imágenes desde el teléfono.",
+    intro: "La portada se gestiona aparte de la galería. La galería alimenta el carrusel y sus filtros por ambiente.",
   },
   equipamiento: {
     title: "Equipamiento y confort",
@@ -443,10 +450,7 @@ function syncConditionalFields() {
 }
 
 function buildPanels() {
-  setChildren(
-    $("#photo-category"),
-    ...CATEGORIES.map((category) => el("option", { value: category.id, text: category.label })),
-  );
+  refreshPhotoCategoryOptions();
   const contentPanel = $("#panel-contenido");
   setChildren(
     contentPanel,
@@ -501,7 +505,10 @@ function buildPanels() {
         makeField({ label: "Introducción de galería", path: "gallery.intro", type: "textarea", rows: 3, maxlength: LIMITS.galleryIntro, wide: true }),
       ]),
     ]),
-    panelSection("Fotos", "La primera foto de la lista es la portada de la landing. Las categorías son las pestañas del carrusel.", [
+    panelSection("Portada", "Es la primera foto de la landing y se gestiona aparte de la galería. Podés editarla, recortarla o subir una nueva.", [
+      el("div", { id: "cover-manager", class: "cover-manager", "aria-live": "polite" }),
+    ]),
+    panelSection("Fotos de la galería", "Estas fotos alimentan el carrusel y sus filtros. La portada no se mezcla con ellas. Para sumar un ambiente nuevo, elegí “+ Nueva categoría…” dentro del formulario de una foto.", [
       el(
         "div",
         { class: "photo-manager" },
@@ -512,13 +519,13 @@ function buildPanels() {
             "p",
             { class: "photo-manager__meta" },
             el("strong", { id: "photo-count", text: "0 fotos" }),
-            el("span", { text: "La primera es la portada. Usá los botones de cada foto para cambiar el orden." }),
+            el("span", { text: "Reordená dentro de la galería. Usá “Usar como portada” para destacar una foto arriba." }),
           ),
           el(
             "button",
             { id: "add-photo-button", class: "button button--accent button--sm", type: "button" },
             icon("plus", { size: 16 }),
-            "Agregar foto",
+            "Agregar foto a la galería",
           ),
         ),
         el("div", { id: "photo-list", class: "photo-list", "aria-live": "polite" }),
@@ -1078,7 +1085,157 @@ function showPhotoError(message) {
   announce(message, { tone: "error", timeout: 5500 });
 }
 
-function buildPhotoRow(photo, index) {
+function photoCategories() {
+  return getGalleryCategories(state.content?.gallery?.customCategories ?? [], state.photos);
+}
+
+function clearPhotoCategoryError() {
+  const node = $("#photo-category-error");
+  if (!node) return;
+  node.hidden = true;
+  node.textContent = "";
+}
+
+function showPhotoCategoryError(message) {
+  const node = $("#photo-category-error");
+  if (!node) return;
+  node.textContent = message;
+  node.hidden = false;
+}
+
+function syncPhotoCategoryControls() {
+  const select = $("#photo-category");
+  const box = $("#photo-category-new");
+  if (!select || !box) return;
+  const isNew = select.value === "__new__";
+  box.hidden = !isNew;
+  if (!isNew) {
+    const input = $("#photo-new-category");
+    if (input) input.value = "";
+    clearPhotoCategoryError();
+  }
+}
+
+function refreshPhotoCategoryOptions(selectedId = "") {
+  const select = $("#photo-category");
+  if (!select) return;
+  const desired = selectedId || select.value;
+  const categories = photoCategories();
+  setChildren(
+    select,
+    ...categories.map((category) => el("option", { value: category.id, text: category.label })),
+    el("option", { value: "__new__", text: "+ Nueva categoría…" }),
+  );
+  select.value = categories.some((category) => category.id === desired) ? desired : CATEGORY_IDS[0];
+  syncPhotoCategoryControls();
+}
+
+function handlePhotoCategoryChange() {
+  setPhotoError("");
+  const select = $("#photo-category");
+  const isNew = select?.value === "__new__";
+  syncPhotoCategoryControls();
+  if (isNew) {
+    const input = $("#photo-new-category");
+    clearPhotoCategoryError();
+    if (input) {
+      input.value = "";
+      window.requestAnimationFrame(() => input.focus());
+    }
+  }
+}
+
+async function handleAddPhotoCategory() {
+  if (state.photoDialogBusy || !state.photoDraft) return;
+  clearPhotoCategoryError();
+  setPhotoError("");
+  const input = $("#photo-new-category");
+  if (!input) return;
+  const raw = input.value;
+  const label = normalizeCategoryLabel(raw);
+  if (!label || label.length < 2) {
+    showPhotoCategoryError("Escribí un nombre de al menos 2 caracteres, sin etiquetas HTML.");
+    input.focus();
+    return;
+  }
+  const slug = normalizeCategorySlug(label);
+  if (!isValidCategorySlug(slug)) {
+    showPhotoCategoryError("La categoría necesita al menos una letra o número. Probá con un nombre como “Frente / Calle”.");
+    input.focus();
+    return;
+  }
+  const categories = photoCategories();
+  if (categories.some((category) => category.id === slug || normalizeCategorySlug(category.label) === slug)) {
+    showPhotoCategoryError("Ya existe una categoría con ese nombre.");
+    input.focus();
+    return;
+  }
+  const custom = Array.isArray(state.content?.gallery?.customCategories) ? state.content.gallery.customCategories : [];
+  if (custom.length >= MAX_CUSTOM_CATEGORIES) {
+    showPhotoCategoryError(`Podés crear hasta ${MAX_CUSTOM_CATEGORIES} categorías personalizadas.`);
+    return;
+  }
+  const snapshot = JSON.parse(JSON.stringify(state.content));
+  const previous = { version: state.version, baseline: state.baseline, hasRemoteContent: state.hasRemoteContent };
+  state.content.gallery.customCategories = [...custom, { id: slug, label }];
+  if (validateContent(state.content).length) {
+    state.content = snapshot;
+    showPhotoCategoryError("Antes de crear una categoría, completá los campos pendientes del panel.");
+    return;
+  }
+  setPhotoDialogBusy(true);
+  try {
+    const payload = prepareContentForSave(state.content);
+    let savedContent = payload;
+    let savedVersion = state.version + 1;
+    if (state.demo) {
+      await wait(160);
+    } else {
+      const { data, error } = await state.client.rpc("save_site_content", {
+        p_content: payload,
+        p_expected_version: state.version,
+      });
+      if (error) throw error;
+      const saved = Array.isArray(data) ? data[0] : data;
+      if (!saved || !Number.isInteger(Number(saved.version))) {
+        throw Object.assign(new Error("Respuesta inesperada"), { code: "unexpected" });
+      }
+      savedContent = saved.content ?? payload;
+      savedVersion = Number(saved.version);
+    }
+    state.content = contentForAdmin(savedContent);
+    state.version = savedVersion;
+    state.baseline = JSON.stringify(state.content);
+    state.hasRemoteContent = true;
+    refreshPhotoCategoryOptions(slug);
+    const select = $("#photo-category");
+    if (select) {
+      select.value = slug;
+      syncPhotoCategoryControls();
+      select.focus();
+    }
+    hydrateModelFields();
+    refreshDirtyUi();
+    announce("Categoría agregada y guardada. Ya está disponible en el carrusel y sus filtros.", { timeout: 4300 });
+  } catch (error) {
+    state.content = snapshot;
+    state.version = previous.version;
+    state.baseline = previous.baseline;
+    state.hasRemoteContent = previous.hasRemoteContent;
+    const code = String(error?.code ?? "");
+    const text = String(error?.message ?? "");
+    showPhotoCategoryError(
+      code === "version_conflict" || text.includes("version_conflict")
+        ? "Otra sesión guardó cambios. Cerrá el panel y recargá antes de crear la categoría."
+        : "No se pudo guardar la categoría. Revisá tu conexión e intentá de nuevo.",
+    );
+    refreshDirtyUi();
+  } finally {
+    setPhotoDialogBusy(false);
+  }
+}
+
+function buildPhotoRow(photo, galleryIndex, galleryLength) {
   const url = resolvePhotoUrl(photo, state.config);
   const image = el("img", { class: "photo-row__thumb", src: url, alt: "", loading: "lazy", decoding: "async" });
   image.addEventListener("error", () => image.classList.add("is-broken"), { once: true });
@@ -1089,12 +1246,10 @@ function buildPhotoRow(photo, index) {
     el(
       "div",
       { class: "photo-row__heading" },
-      el("p", { class: "photo-row__meta", text: categoryLabel(photo.category) }),
+      el("p", { class: "photo-row__meta", text: categoryLabel(photo.category, photoCategories()) }),
       el("h3", { class: "photo-row__title", text: photo.title }),
     ),
-    index === 0
-      ? el("span", { class: "photo-row__badge photo-row__badge--cover" }, icon("cover", { size: 14 }), "Portada")
-      : el("span", { class: "photo-row__badge", text: `#${index + 1}` }),
+    el("span", { class: "photo-row__badge", text: `#${galleryIndex + 1}` }),
   );
 
   const actions = el(
@@ -1106,11 +1261,11 @@ function buildPhotoRow(photo, index) {
       icon("edit", { size: 16 }),
       "Editar",
     ),
-    actionButton("arrowUp", `Subir foto: ${photo.title}`, { photoAction: "move", dir: "-1", photoId: photo.id }, { disabled: index === 0 }),
+    actionButton("arrowUp", `Subir foto: ${photo.title}`, { photoAction: "move", dir: "-1", photoId: photo.id }, { disabled: galleryIndex === 0 }),
     actionButton("arrowDown", `Bajar foto: ${photo.title}`, { photoAction: "move", dir: "1", photoId: photo.id }, {
-      disabled: index === state.photos.length - 1,
+      disabled: galleryIndex === galleryLength - 1,
     }),
-    index > 0 ? actionButton("cover", "Usar como portada", { photoAction: "cover", photoId: photo.id }) : null,
+    actionButton("cover", "Usar como portada", { photoAction: "cover", photoId: photo.id }),
   );
 
   return el(
@@ -1127,33 +1282,111 @@ function buildPhotoRow(photo, index) {
   );
 }
 
+function renderCoverManager() {
+  const root = $("#cover-manager");
+  if (!root) return;
+  const cover = state.photos[0] || null;
+  if (!cover) {
+    setChildren(
+      root,
+      el(
+        "div",
+        { class: "cover-empty" },
+        el("span", { class: "icon-slot", "aria-hidden": "true" }, icon("image", { size: 28 })),
+        el("strong", { text: "Todavía no hay portada." }),
+        el("p", { text: "La portada es la primera imagen de la landing. Subila acá para empezar; después podés sumar fotos a la galería." }),
+        el(
+          "button",
+          { class: "button button--accent button--sm", type: "button", dataset: { photoAction: "new-cover" } },
+          icon("plus", { size: 16 }),
+          "Agregar portada",
+        ),
+      ),
+    );
+    return;
+  }
+  const image = el("img", {
+    class: "cover-card__thumb",
+    src: resolvePhotoUrl(cover, state.config),
+    alt: "",
+    loading: "lazy",
+    decoding: "async",
+  });
+  image.addEventListener("error", () => image.classList.add("is-broken"), { once: true });
+  setChildren(
+    root,
+    el(
+      "article",
+      { class: "cover-card", dataset: { photoId: cover.id } },
+      image,
+      el(
+        "div",
+        { class: "cover-card__body" },
+        el("p", { class: "cover-card__eyebrow" }, icon("cover", { size: 14 }), "Portada"),
+        el("h3", { class: "cover-card__title", text: cover.title }),
+        el("p", { class: "cover-card__meta", text: categoryLabel(cover.category, photoCategories()) }),
+        el("p", { class: "cover-card__desc", text: cover.description }),
+        el(
+          "div",
+          { class: "cover-card__actions" },
+          el(
+            "button",
+            { class: "button button--outline button--sm", type: "button", dataset: { photoAction: "edit", photoId: cover.id } },
+            icon("edit", { size: 16 }),
+            "Editar foto",
+          ),
+          el(
+            "button",
+            { class: "button button--outline button--sm", type: "button", dataset: { photoAction: "new-cover" } },
+            icon("plus", { size: 16 }),
+            "Subir otra portada",
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
 function applyPhotoBusyState() {
   const list = $("#photo-list");
   if (list) list.inert = state.photoBusy;
+  const coverManager = $("#cover-manager");
+  if (coverManager) coverManager.inert = state.photoBusy;
   const add = $("#add-photo-button");
-  if (add) add.disabled = state.photoBusy || state.photos.length >= MAX_PHOTOS;
+  if (add) add.disabled = state.photoBusy || !state.photos.length || state.photos.length >= MAX_PHOTOS;
+  for (const button of $$('#cover-manager [data-photo-action="new-cover"]')) {
+    button.disabled = state.photoBusy || state.photos.length >= MAX_PHOTOS;
+    if (state.photoBusy) button.setAttribute("aria-busy", "true");
+    else button.removeAttribute("aria-busy");
+  }
   const panel = $("#panel-galeria");
   if (panel) panel.setAttribute("aria-busy", String(state.photoBusy));
 }
 
 function renderPhotoManager() {
+  renderCoverManager();
   const list = $("#photo-list");
   const count = $("#photo-count");
   if (!list || !count) return;
-  count.textContent = `${state.photos.length} ${state.photos.length === 1 ? "foto" : "fotos"}`;
-  if (!state.photos.length) {
+  const gallery = state.photos.slice(1);
+  count.textContent = `${gallery.length} ${gallery.length === 1 ? "foto" : "fotos"}`;
+  if (!gallery.length) {
     setChildren(
       list,
       el(
         "div",
         { class: "photo-empty" },
         el("span", { class: "icon-slot", "aria-hidden": "true" }, icon("image", { size: 28 })),
-        el("strong", { text: "Todavía no hay fotos." }),
-        el("p", { text: "Agregá la primera desde “Agregar foto”. Podés elegir una imagen de la galería del teléfono o tomar una en el momento." }),
+        el("strong", { text: state.photos.length ? "Todavía no hay fotos en la galería." : "Primero agregá una portada." }),
+        el("p", {
+          text: state.photos.length
+            ? "Sumá la primera foto con “Agregar foto a la galería”. La portada no se repite en el carrusel."
+            : "Cuando tengas la portada, podrás agregar el resto de los ambientes con “Agregar foto a la galería”.",
+        }),
       ),
     );
   } else {
-    setChildren(list, ...state.photos.map((photo, index) => buildPhotoRow(photo, index)));
+    setChildren(list, ...gallery.map((photo, index) => buildPhotoRow(photo, index, gallery.length)));
   }
   applyPhotoBusyState();
 }
@@ -1168,12 +1401,22 @@ function setPhotoDialogBusy(busy) {
   const save = $("#photo-save");
   save.disabled = busy;
   save.setAttribute("aria-busy", String(busy));
-  save.textContent = busy ? "Procesando…" : state.photoDraft?.mode === "edit" ? "Guardar cambios" : "Agregar foto";
+  save.textContent = busy
+    ? "Procesando…"
+    : state.photoDraft?.mode === "edit"
+      ? "Guardar cambios"
+      : state.photoDraft?.asCover
+        ? "Agregar portada"
+        : "Agregar foto";
   $("#photo-cancel").disabled = busy;
   $("#photo-close").disabled = busy;
   $("#photo-pick-button").disabled = busy;
   $("#photo-file").disabled = busy;
   $("#photo-category").disabled = busy;
+  const newCategory = $("#photo-new-category");
+  if (newCategory) newCategory.disabled = busy;
+  const addCategory = $("#photo-add-category");
+  if (addCategory) addCategory.disabled = busy;
   $("#photo-title").disabled = busy;
   $("#photo-description").disabled = busy;
   refreshCropControls();
@@ -1200,11 +1443,12 @@ function setCropEmptyMessage(message) {
 function refreshCropControls() {
   const draft = state.photoDraft;
   const ready = Boolean(draft?.cropReady && draft.source);
-  const zoom = ready ? clampCropState(draft.width, draft.height, draft.crop).zoom : PHOTO_CROP.minZoom;
+  const zoom = ready ? clampCropState(draft.width, draft.height, draft.crop).zoom : PHOTO_CROP.defaultZoom;
+  const minZoom = ready ? getMinCropZoom(draft.width, draft.height) : PHOTO_CROP.absoluteMinZoom;
   const controls = $("#photo-crop-controls");
   if (controls) controls.hidden = !ready;
   for (const [selector, disabled] of [
-    ["#photo-zoom-out", !ready || state.photoDialogBusy || zoom <= PHOTO_CROP.minZoom + 0.0001],
+    ["#photo-zoom-out", !ready || state.photoDialogBusy || zoom <= minZoom + 0.0001],
     ["#photo-zoom-in", !ready || state.photoDialogBusy || zoom >= PHOTO_CROP.maxZoom - 0.0001],
     ["#photo-zoom-slider", !ready || state.photoDialogBusy],
     ["#photo-crop-reset", !ready || state.photoDialogBusy],
@@ -1215,6 +1459,8 @@ function refreshCropControls() {
   const slider = $("#photo-zoom-slider");
   const percent = Math.round(zoom * 100);
   if (slider) {
+    slider.min = String(Math.round(minZoom * 100));
+    slider.max = String(Math.round(PHOTO_CROP.maxZoom * 100));
     slider.value = String(percent);
     slider.setAttribute("aria-valuetext", `${percent} %`);
   }
@@ -1369,7 +1615,7 @@ function handlePhotoCropKeyDown(event) {
   applyPhotoCropChange({ offsetX, offsetY });
 }
 
-function openPhotoDialog(mode, photoId = null) {
+function openPhotoDialog(mode, photoId = null, { asCover = false } = {}) {
   if (state.photoBusy) return;
   const existing = photoId ? state.photos.find((photo) => photo.id === photoId) ?? null : null;
   if (mode === "edit" && !existing) return;
@@ -1377,9 +1623,15 @@ function openPhotoDialog(mode, photoId = null) {
     announce(`Llegaste al máximo de ${MAX_PHOTOS} fotos. Eliminá alguna para agregar otra.`, { tone: "error" });
     return;
   }
+  const coverMode = mode === "add" && asCover === true;
+  if (mode === "add" && !coverMode && !state.photos.length) {
+    announce("Primero agregá una portada. Después podés sumar fotos a la galería.", { tone: "error" });
+    return;
+  }
   resetPhotoDraft();
   state.photoDraft = {
     mode,
+    asCover: coverMode,
     id: existing?.id ?? null,
     existing,
     file: null,
@@ -1392,11 +1644,13 @@ function openPhotoDialog(mode, photoId = null) {
   };
   photoFileSequence += 1;
   $("#photo-form").reset();
+  refreshPhotoCategoryOptions(existing?.category ?? CATEGORY_IDS[0]);
   $("#photo-category").value = existing?.category ?? CATEGORY_IDS[0];
+  syncPhotoCategoryControls();
   $("#photo-title").value = existing?.title ?? "";
   $("#photo-description").value = existing?.description ?? "";
-  $("#photo-dialog-title").textContent = mode === "edit" ? "Editar foto" : "Agregar foto";
-  $("#photo-save").textContent = mode === "edit" ? "Guardar cambios" : "Agregar foto";
+  $("#photo-dialog-title").textContent = mode === "edit" ? "Editar foto" : coverMode ? "Agregar portada" : "Agregar foto";
+  $("#photo-save").textContent = mode === "edit" ? "Guardar cambios" : coverMode ? "Agregar portada" : "Agregar foto";
   const deleteButton = $("#photo-delete");
   if (deleteButton) deleteButton.hidden = mode !== "edit";
   setPhotoError("");
@@ -1572,8 +1826,8 @@ async function handlePhotoSubmit(event) {
     if (draft.mode === "add" || draft.cropError) $("#photo-pick-button").focus();
     return;
   }
-  if (!CATEGORY_IDS.includes(category)) {
-    showPhotoError("Elegí una categoría válida para la foto.");
+  if (!photoCategories().some((item) => item.id === category)) {
+    showPhotoError(category === "__new__" ? "Agregá la nueva categoría o elegí una existente para la foto." : "Elegí una categoría válida para la foto.");
     $("#photo-category").focus();
     return;
   }
@@ -1611,11 +1865,12 @@ async function handlePhotoSubmit(event) {
     }
 
     if (draft.mode === "add") {
+      let addedPhoto = null;
       if (state.demo) {
         await wait(220);
         const objectUrl = URL.createObjectURL(prepared.blob);
         demoBlobUrls.add(objectUrl);
-        state.photos.push({
+        addedPhoto = {
           id: newId("photo"),
           storage_path: "",
           demoUrl: objectUrl,
@@ -1624,7 +1879,8 @@ async function handlePhotoSubmit(event) {
           description,
           sort_order: nextPhotoOrder(),
           created_at: new Date().toISOString(),
-        });
+        };
+        state.photos.push(addedPhoto);
       } else {
         const path = await uploadPreparedPhoto(prepared);
         const { data: inserted, error } = await state.client
@@ -1641,12 +1897,46 @@ async function handlePhotoSubmit(event) {
           const cleaned = await removeStoredPhotos([path]);
           throw Object.assign(new Error("insert"), { code: "upload_record", cleanupFailed: !cleaned });
         }
+        addedPhoto = photo;
         state.photos.push(photo);
       }
       state.photos = sortPhotos(state.photos);
+      if (draft.asCover && addedPhoto) {
+        const orderedIds = [addedPhoto.id, ...state.photos.filter((photo) => photo.id !== addedPhoto.id).map((photo) => photo.id)];
+        if (!state.demo) {
+          const { error: reorderError } = await state.client.rpc("reorder_photos", { p_ids: orderedIds });
+          if (reorderError) {
+            renderPhotoManager();
+            $("#photo-dialog").close();
+            announce("La portada se agregó, pero quedó al final porque no se pudo reordenar. Tocá “Usar como portada” para asignarla.", {
+              tone: "error",
+              timeout: 6500,
+            });
+            return;
+          }
+        } else {
+          await wait(120);
+        }
+        const byId = new Map(state.photos.map((photo) => [photo.id, photo]));
+        state.photos = orderedIds
+          .map((id, order) => {
+            const photo = byId.get(id);
+            return photo ? { ...photo, sort_order: order } : null;
+          })
+          .filter(Boolean);
+      }
       renderPhotoManager();
       $("#photo-dialog").close();
-      announce(state.demo ? "Foto agregada a la demostración local." : "Foto agregada a la galería.", { timeout: 4000 });
+      announce(
+        draft.asCover
+          ? state.demo
+            ? "Portada agregada a la demostración local."
+            : "Portada agregada. La landing la mostrará al recargar."
+          : state.demo
+            ? "Foto agregada a la demostración local."
+            : "Foto agregada a la galería.",
+        { timeout: 4000 },
+      );
       return;
     }
 
@@ -1828,6 +2118,15 @@ function bindPhotoDialog() {
     applyPhotoCropChange({ zoom: Number(event.currentTarget.value) / 100 });
   });
   $("#photo-crop-reset").addEventListener("click", resetPhotoCropTransform);
+  $("#photo-category").addEventListener("change", handlePhotoCategoryChange);
+  $("#photo-add-category").addEventListener("click", () => {
+    void handleAddPhotoCategory();
+  });
+  $("#photo-new-category").addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    void handleAddPhotoCategory();
+  });
   $("#photo-form").addEventListener("submit", handlePhotoSubmit);
   $("#photo-file").addEventListener("change", handlePhotoFileChange);
   $("#photo-delete").addEventListener("click", () => {
@@ -1918,6 +2217,10 @@ function bindEvents() {
     }
     const photoButton = target.closest("[data-photo-action]");
     if (!photoButton || state.photoBusy) return;
+    if (photoButton.dataset.photoAction === "new-cover") {
+      openPhotoDialog("add", null, { asCover: true });
+      return;
+    }
     const photoId = photoButton.dataset.photoId;
     const index = state.photos.findIndex((photo) => photo.id === photoId);
     if (index < 0) return;

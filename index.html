@@ -17,7 +17,7 @@
   <body class="site-body">
     <a class="skip-link" href="#contenido">Saltar al contenido</a>
 
-    <div id="demo-banner" class="demo-banner" role="note" hidden>
+    <div id="demo-banner" class="demo-banner" role="region" aria-label="Aviso de demostración" hidden>
       <div class="wrap demo-banner__inner">
         <strong>Contenido de demostración</strong>
         <span>Las fotos, los datos y el número de contacto son de ejemplo.</span>
@@ -26,13 +26,8 @@
 
     <main id="contenido" class="site-main" hidden>
       <section class="hero" id="inicio" aria-labelledby="hero-title">
-        <div class="hero__media" aria-hidden="true">
-          <img id="hero-image" class="hero__image" alt="Fachada de la casa" decoding="async" fetchpriority="high">
-        </div>
-        <div class="hero__veil" aria-hidden="true"></div>
-
         <header class="site-header">
-          <a class="brand brand--light" href="#inicio">
+          <a class="brand" href="#inicio">
             <span class="brand__glyph" aria-hidden="true">
               <svg viewBox="0 0 40 40" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M6 34V15L20 5l14 10v19M13 34V22a7 7 0 0 1 14 0v12M20 15v7"></path>
@@ -56,30 +51,36 @@
           </button>
         </header>
 
-        <div class="hero__content wrap">
+        <div class="hero__spread wrap">
           <div class="hero__copy">
-            <h1 id="hero-title" class="hero__title"></h1>
             <p class="hero__zone">
               <span class="icon-slot" data-icon="pin" aria-hidden="true"></span>
               <span id="hero-zone"></span>
             </p>
+            <h1 id="hero-title" class="hero__title"></h1>
             <p id="hero-description" class="hero__description"></p>
             <p id="hero-price" class="hero__price" hidden></p>
             <div class="hero__actions">
-              <a id="explore-link" class="button button--cream" href="#galeria">
+              <a id="explore-link" class="button button--accent" href="#galeria">
                 Explorar la casa
                 <span class="icon-slot" data-icon="arrowRight" aria-hidden="true"></span>
               </a>
-              <a id="hero-whatsapp" class="button button--ghost-light" href="#contacto" target="_blank" rel="noopener noreferrer" data-whatsapp-cta hidden>
+              <a id="hero-whatsapp" class="button button--outline" href="#contacto" target="_blank" rel="noopener noreferrer" data-whatsapp-cta hidden>
                 Consultar por WhatsApp
                 <span class="icon-slot" data-icon="whatsapp" aria-hidden="true"></span>
               </a>
             </div>
           </div>
-          <p class="hero__scroll" aria-hidden="true">
-            <span>Deslizá para recorrer</span>
-            <span class="hero__scroll-line"></span>
-          </p>
+          <figure class="hero__plate">
+            <div class="hero__plate-media">
+              <img id="hero-image" class="hero__image" alt="Fachada de la casa" decoding="async" fetchpriority="high">
+              <p id="hero-cover-missing" class="hero__plate-missing" hidden>La portada se está preparando.</p>
+            </div>
+            <figcaption class="hero__plate-caption">
+              <span class="hero__plate-caption-name" data-brand-name>Casa Los Talas</span>
+              <span class="hero__plate-caption-zone" id="hero-plate-zone"></span>
+            </figcaption>
+          </figure>
         </div>
       </section>
 
@@ -206,10 +207,12 @@
       </div>
     </footer>
 
-    <a id="whatsapp-float" class="whatsapp-float" href="#contacto" target="_blank" rel="noopener noreferrer" aria-label="Consultar por WhatsApp" data-whatsapp-cta hidden>
-      <span class="whatsapp-float__label">Consultar</span>
-      <span class="icon-slot" data-icon="whatsapp" aria-hidden="true"></span>
-    </a>
+    <aside class="floating-contact" aria-label="Contacto rápido por WhatsApp">
+      <a id="whatsapp-float" class="whatsapp-float" href="#contacto" target="_blank" rel="noopener noreferrer" aria-label="Consultar por WhatsApp" data-whatsapp-cta hidden>
+        <span class="whatsapp-float__label">Escribinos</span>
+        <span class="icon-slot" data-icon="whatsapp" aria-hidden="true"></span>
+      </a>
+    </aside>
 
     <dialog id="mobile-menu" class="mobile-menu" aria-labelledby="mobile-menu-title">
       <div class="mobile-menu__inner">

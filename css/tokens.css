@@ -45,8 +45,9 @@
   --text-lg: clamp(1.125rem, 1.05rem + 0.3vw, 1.3125rem);
   --text-xl: clamp(1.4rem, 1.2rem + 0.8vw, 1.875rem);
   --text-display-sm: clamp(2rem, 1.4rem + 2.4vw, 3.25rem);
-  --text-display-md: clamp(2.25rem, 1.55rem + 2.35vw, 3.65rem);
+  --text-display-md: clamp(2.25rem, 1.55rem + 2.8vw, 4.25rem);
   --text-display-lg: clamp(2.9rem, 1.4rem + 6vw, 6rem);
+  --text-hero: clamp(3.15rem, 1.2rem + 6.6vw, 7rem);
 
   --leading-tight: 1.04;
   --leading-snug: 1.22;
@@ -68,8 +69,8 @@
   --space-10: 8rem;
 
   --space-section: clamp(4.5rem, 2rem + 7vw, 8.5rem);
-  --page-max: 82rem;
-  --page-gutter: clamp(1.25rem, 4.8vw, 5rem);
+  --page-max: 86rem;
+  --page-gutter: clamp(1.25rem, 5vw, 5.5rem);
   --gutter: clamp(1.25rem, 2.4vw, 2rem);
   --measure: 66ch;
   --checkout-width: 22rem;
@@ -107,6 +108,10 @@
   --color-warning-bg: #f5ecd9;
   --color-focus: #4e6038;
   --color-focus-light: #e7edd8;
+  --color-whatsapp: #176846;
+  --color-whatsapp-hover: #0f5235;
+  --color-on-whatsapp: #faf9f6;
+  --color-rule: rgba(31, 36, 33, 0.16);
 
   /* Forma y profundidad */
   --radius-xs: 2px;
@@ -119,6 +124,7 @@
   --shadow-sm: 0 2px 8px rgba(24, 28, 25, 0.07);
   --shadow-md: 0 10px 32px rgba(24, 28, 25, 0.1);
   --shadow-lg: 0 24px 64px rgba(18, 24, 20, 0.2);
+  --shadow-plate: 0 24px 70px rgba(18, 24, 20, 0.16), 0 2px 0 rgba(31, 36, 33, 0.06);
 
   /* Movimiento */
   --duration-fast: 160ms;

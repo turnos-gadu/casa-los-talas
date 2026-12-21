@@ -1,9 +1,8 @@
 import {
-  CATEGORIES,
-  CATEGORY_IDS,
   categoryLabel,
   cleanLine,
   formatNumber,
+  getGalleryCategories,
   isAllowedMapEmbed,
   isAllowedMapLink,
   looksLikeSecretKey,
@@ -35,6 +34,8 @@ const state = {
   config: { supabaseUrl: "", supabaseKey: "", demo: true },
   content: null,
   photos: [],
+  galleryPhotos: [],
+  categories: [],
   filtered: [],
   category: "all",
   galleryIndex: 0,
@@ -45,8 +46,8 @@ const state = {
   hasWhatsApp: false,
 };
 let scrollFrame = 0;
-const mobileHeroQuery = window.matchMedia("(max-width: 719px)");
 const quietFloatingSections = new Set();
+const protectedFloatingHeadings = new Set();
 
 function readConfig() {
   const raw = globalThis.__CASA_CONFIG__;
@@ -185,17 +186,20 @@ function renderFacts(content) {
 function syncHeroCover() {
   const hero = $(".hero");
   const cover = state.photos[0];
-  const coverUrl = cover ? (mobileHeroQuery.matches && cover.mobileDemoUrl ? cover.mobileDemoUrl : resolvePhotoUrl(cover, state.config)) : "";
+  const coverUrl = cover ? cover.mobileDemoUrl || resolvePhotoUrl(cover, state.config) : "";
   const heroImage = $("#hero-image");
+  const placeholder = $("#hero-cover-missing");
   if (cover && coverUrl) {
     if (heroImage.getAttribute("src") !== coverUrl) heroImage.src = coverUrl;
     heroImage.alt = cover.title;
     heroImage.hidden = false;
+    if (placeholder) placeholder.hidden = true;
     hero.dataset.cover = "ready";
   } else {
     heroImage.removeAttribute("src");
     heroImage.alt = "Fachada de la casa";
     heroImage.hidden = true;
+    if (placeholder) placeholder.hidden = false;
     hero.dataset.cover = "missing";
   }
 }
@@ -204,6 +208,8 @@ function renderHero(content) {
   syncHeroCover();
   $("#hero-title").textContent = content.hero.title;
   $("#hero-zone").textContent = content.hero.zone;
+  const plateZone = $("#hero-plate-zone");
+  if (plateZone) plateZone.textContent = content.hero.zone;
   const description = $("#hero-description");
   description.textContent = content.hero.description;
   description.hidden = !content.hero.description;
@@ -234,16 +240,16 @@ function renderGallerySection(content) {
   intro.textContent = content.gallery.intro;
   intro.hidden = !content.gallery.intro;
 
-  const counts = new Map([["all", state.photos.length]]);
-  for (const category of CATEGORIES) {
-    counts.set(category.id, state.photos.filter((photo) => photo.category === category.id).length);
+  const counts = new Map([["all", state.galleryPhotos.length]]);
+  for (const category of state.categories) {
+    counts.set(category.id, state.galleryPhotos.filter((photo) => photo.category === category.id).length);
   }
   const buttons = [
     el("button", { class: "filter", type: "button", dataset: { category: "all" }, "aria-pressed": "true" },
       "Todos",
       el("span", { class: "filter__count", text: String(counts.get("all")) }),
     ),
-    ...CATEGORIES.map((category) =>
+    ...state.categories.map((category) =>
       el("button", { class: "filter", type: "button", dataset: { category: category.id }, "aria-pressed": "false" },
         category.label,
         el("span", { class: "filter__count", text: String(counts.get(category.id)) }),
@@ -261,7 +267,7 @@ function photoCard(photo) {
     alt: `${photo.title}. ${photo.description}`,
     loading: "lazy",
     decoding: "async",
-    width: "1600",
+    width: "900",
     height: "1200",
   });
   image.addEventListener("error", () => image.classList.add("is-broken"), { once: true });
@@ -283,7 +289,7 @@ function photoCard(photo) {
     el(
       "div",
       { class: "photo-card__copy" },
-      el("p", { class: "photo-card__category", text: categoryLabel(photo.category) }),
+      el("p", { class: "photo-card__category", text: categoryLabel(photo.category, state.categories) }),
       el("h3", { class: "photo-card__title", text: photo.title }),
       el("p", { class: "photo-card__description", text: photo.description }),
     ),
@@ -291,7 +297,7 @@ function photoCard(photo) {
 }
 
 function renderGallery() {
-  const filtered = state.category === "all" ? state.photos : state.photos.filter((photo) => photo.category === state.category);
+  const filtered = state.category === "all" ? state.galleryPhotos : state.galleryPhotos.filter((photo) => photo.category === state.category);
   state.filtered = filtered;
   state.galleryIndex = 0;
   state.lightboxIndex = 0;
@@ -303,7 +309,7 @@ function renderGallery() {
 
   for (const button of $$(".filter", $("#gallery-filters"))) {
     const category = button.dataset.category;
-    const count = category === "all" ? state.photos.length : state.photos.filter((photo) => photo.category === category).length;
+    const count = category === "all" ? state.galleryPhotos.length : state.galleryPhotos.filter((photo) => photo.category === category).length;
     button.setAttribute("aria-pressed", String(category === state.category));
     button.disabled = count === 0;
   }
@@ -311,7 +317,7 @@ function renderGallery() {
   if (filtered.length === 0) {
     viewport.hidden = true;
     empty.hidden = false;
-    const hasAny = state.photos.length > 0;
+    const hasAny = state.galleryPhotos.length > 0;
     setChildren(
       empty,
       el("span", { class: "gallery-empty__icon" }, icon("image", { size: 28 })),
@@ -346,7 +352,7 @@ function renderGallery() {
 }
 
 function setGalleryFilter(category) {
-  if (category !== "all" && !CATEGORY_IDS.includes(category)) return;
+  if (category !== "all" && !state.categories.some((item) => item.id === category)) return;
   state.category = category;
   renderGallery();
 }
@@ -639,7 +645,7 @@ function setupContactLinks(content) {
 function syncFloatingVisibility() {
   const floating = $("#whatsapp-float");
   if (!floating) return;
-  floating.hidden = !state.hasWhatsApp || quietFloatingSections.size > 0;
+  floating.hidden = !state.hasWhatsApp || quietFloatingSections.size > 0 || protectedFloatingHeadings.size > 0;
 }
 
 function bindFloatingVisibility() {
@@ -658,6 +664,23 @@ function bindFloatingVisibility() {
     const section = document.getElementById(id);
     if (section) observer.observe(section);
   }
+  // Guarda temprana: si el título de una sección con controles propios asoma por
+  // la franja inferior (48 px), el flotante se retira antes de quedar encima.
+  // El observer anterior oculta el botón durante toda la sección activa.
+  const headingObserver = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) protectedFloatingHeadings.add(entry.target.id);
+        else protectedFloatingHeadings.delete(entry.target.id);
+      }
+      syncFloatingVisibility();
+    },
+    { rootMargin: "0px 0px -48px 0px", threshold: 0 },
+  );
+  for (const selector of ["#gallery-title", "#location-title", "#contact-title"]) {
+    const heading = $(selector);
+    if (heading) headingObserver.observe(heading);
+  }
 }
 
 function renderContact(content) {
@@ -671,6 +694,8 @@ function renderContact(content) {
 function renderPage(model) {
   state.content = model.content;
   state.photos = model.photos;
+  state.galleryPhotos = state.photos.slice(1);
+  state.categories = getGalleryCategories(model.content.gallery?.customCategories, state.galleryPhotos);
   state.isDemo = model.isDemo || model.content.meta.isDemo;
   state.category = "all";
   $("#demo-banner").hidden = !state.isDemo;
@@ -700,7 +725,7 @@ function renderLightbox({ animate = false } = {}) {
   if (image.src !== new URL(url, document.baseURI).href) image.src = url;
   image.alt = `${photo.title}. ${photo.description}`;
   $("#lightbox-count").textContent = `${state.lightboxIndex + 1} / ${state.filtered.length}`;
-  $("#lightbox-category").textContent = categoryLabel(photo.category);
+  $("#lightbox-category").textContent = categoryLabel(photo.category, state.categories);
   $("#lightbox-title").textContent = photo.title;
   $("#lightbox-description").textContent = photo.description;
 
@@ -870,11 +895,6 @@ function bindStaticUi() {
   bindMenu();
   bindLightbox();
   bindFloatingVisibility();
-  if (typeof mobileHeroQuery.addEventListener === "function") {
-    mobileHeroQuery.addEventListener("change", syncHeroCover);
-  } else if (typeof mobileHeroQuery.addListener === "function") {
-    mobileHeroQuery.addListener(syncHeroCover);
-  }
 
   $("#gallery-filters").addEventListener("click", (event) => {
     const button = event.target instanceof Element ? event.target.closest(".filter") : null;

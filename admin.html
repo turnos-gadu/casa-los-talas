@@ -108,13 +108,13 @@
     </main>
 
     <div id="workspace" class="admin-shell" hidden>
-      <div id="demo-ribbon" class="demo-ribbon" role="note" hidden>
+      <div id="demo-ribbon" class="demo-ribbon" role="region" aria-label="Aviso de demostración" hidden>
         <strong>Vista de demostración</strong>
         <span>Los cambios y las fotos viven solo en esta pestaña. No se guardan en Supabase.</span>
       </div>
 
-      <div class="admin-bar">
-        <header class="admin-top">
+      <div class="admin-bar" role="region" aria-label="Cabecera del panel">
+        <div class="admin-top">
           <a class="admin-brand" href="./" target="_blank" rel="noopener">
             <span class="admin-brand__name" data-brand-name>Casa Los Talas</span>
             <span class="admin-brand__desk">Panel privado</span>
@@ -129,7 +129,7 @@
               Salir
             </button>
           </div>
-        </header>
+        </div>
         <nav id="admin-tabs" class="admin-tabs" role="tablist" aria-label="Secciones del panel">
           <button class="admin-tab" id="tab-contenido" type="button" role="tab" aria-selected="true" aria-controls="panel-contenido" tabindex="0" data-tab="contenido">Contenido</button>
           <button class="admin-tab" id="tab-galeria" type="button" role="tab" aria-selected="false" aria-controls="panel-galeria" tabindex="-1" data-tab="galeria">Galería</button>
@@ -188,12 +188,12 @@
             <div id="photo-crop-controls" class="photo-crop__controls" hidden>
               <div class="photo-crop__row">
                 <button id="photo-zoom-out" class="icon-button icon-button--quiet" type="button" aria-label="Alejar imagen" title="Alejar">-</button>
-                <input id="photo-zoom-slider" class="photo-crop__range" type="range" min="100" max="300" step="1" value="100" aria-label="Zoom de la foto" aria-describedby="photo-crop-hint">
+                <input id="photo-zoom-slider" class="photo-crop__range" type="range" min="10" max="300" step="1" value="100" aria-label="Zoom de la foto" aria-describedby="photo-crop-hint">
                 <button id="photo-zoom-in" class="icon-button icon-button--quiet" type="button" aria-label="Acercar imagen" title="Acercar">+</button>
                 <output id="photo-zoom-value" class="photo-crop__value" for="photo-zoom-slider" aria-live="polite">100%</output>
               </div>
               <div class="photo-crop__row photo-crop__row--meta">
-                <p id="photo-crop-hint" class="photo-crop__hint">Arrastrá para mover. Salida vertical: 900&nbsp;×&nbsp;1200&nbsp;px.</p>
+                <p id="photo-crop-hint" class="photo-crop__hint">Arrastrá para mover. Por debajo del 100&nbsp;% verás márgenes color papel. Salida vertical: 900&nbsp;×&nbsp;1200&nbsp;px.</p>
                 <button id="photo-crop-reset" class="button button--ghost button--sm photo-crop__reset" type="button">Restablecer</button>
               </div>
             </div>
@@ -213,6 +213,15 @@
           <div class="field">
             <label class="field__label" for="photo-category">Categoría</label>
             <select id="photo-category" class="field__control" name="category"></select>
+          </div>
+          <div id="photo-category-new" class="photo-category-new" hidden>
+            <label class="field__label" for="photo-new-category">Nombre de la nueva categoría</label>
+            <div class="photo-category-new__row">
+              <input id="photo-new-category" class="field__control" type="text" maxlength="40" autocomplete="off" placeholder="Ej.: Frente / Calle">
+              <button id="photo-add-category" class="button button--outline button--sm" type="button">Agregar categoría</button>
+            </div>
+            <p class="field__hint">Se guarda como filtro del carrusel. Sin HTML, hasta 40 caracteres; no puede repetirse.</p>
+            <p id="photo-category-error" class="form-error" role="alert" hidden></p>
           </div>
           <div class="field">
             <label class="field__label" for="photo-title">Título</label>

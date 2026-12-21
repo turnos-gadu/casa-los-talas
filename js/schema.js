@@ -15,6 +15,10 @@ export const CATEGORIES = Object.freeze([
 ]);
 
 export const CATEGORY_IDS = Object.freeze(CATEGORIES.map((category) => category.id));
+export const MAX_CUSTOM_CATEGORIES = 12;
+export const CATEGORY_SLUG_MAX = 48;
+export const CATEGORY_LABEL_MAX = 40;
+export const CATEGORY_SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const AC_MODES = Object.freeze([
   { id: "frio-calor", label: "Frío y calor" },
   { id: "frio", label: "Solo frío" },
@@ -104,8 +108,76 @@ export function newId(prefix = "item") {
   return `${prefix}-${random}`;
 }
 
-export function categoryLabel(id) {
-  return CATEGORIES.find((category) => category.id === id)?.label ?? "Sin categoría";
+export function normalizeCategorySlug(value) {
+  return String(value ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, CATEGORY_SLUG_MAX)
+    .replace(/-+$/g, "");
+}
+
+export function normalizeCategoryLabel(value) {
+  const label = cleanLine(value, CATEGORY_LABEL_MAX);
+  if (!label || /[<>]/.test(label)) return "";
+  return label;
+}
+
+export function isValidCategorySlug(value) {
+  return typeof value === "string" && value.length >= 2 && value.length <= CATEGORY_SLUG_MAX && CATEGORY_SLUG_PATTERN.test(value);
+}
+
+function prettifyCategorySlug(id) {
+  return String(id ?? "")
+    .split("-")
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
+/** Normaliza la lista persistida en site_content.gallery.customCategories. */
+export function normalizeCustomCategories(value) {
+  const output = [];
+  if (!Array.isArray(value)) return output;
+  const seen = new Set(CATEGORY_IDS);
+  for (const item of value) {
+    if (output.length >= MAX_CUSTOM_CATEGORIES) break;
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const id = normalizeCategorySlug(item.id);
+    const label = normalizeCategoryLabel(item.label);
+    if (!isValidCategorySlug(id) || !label || label.length < 2 || seen.has(id)) continue;
+    seen.add(id);
+    output.push({ id, label });
+  }
+  return output;
+}
+
+/** Categorías base + personalizadas + slugs de fotos huérfanas, sin duplicados. */
+export function getGalleryCategories(customCategories = [], photos = []) {
+  const output = CATEGORIES.map((category) => ({ ...category }));
+  const seen = new Set(CATEGORY_IDS);
+  for (const category of normalizeCustomCategories(customCategories)) {
+    if (seen.has(category.id)) continue;
+    seen.add(category.id);
+    output.push({ ...category, base: false });
+  }
+  if (Array.isArray(photos)) {
+    for (const photo of photos) {
+      const id = photo?.category;
+      if (!isValidCategorySlug(id) || seen.has(id)) continue;
+      seen.add(id);
+      output.push({ id, label: prettifyCategorySlug(id), base: false });
+    }
+  }
+  return output;
+}
+
+export function categoryLabel(id, categories = CATEGORIES) {
+  const list = Array.isArray(categories) && categories.length ? categories : CATEGORIES;
+  return list.find((category) => category.id === id)?.label ?? (isValidCategorySlug(id) ? prettifyCategorySlug(id) : "Sin categoría");
 }
 
 export function modeLabel(id) {
@@ -391,7 +463,7 @@ export function normalizePhotoRow(row, { forPublic = false } = {}) {
   if (!row || typeof row !== "object") return null;
   const title = cleanLine(row.title, LIMITS.photoTitle);
   const description = cleanText(row.description, LIMITS.photoDescription);
-  const category = CATEGORY_IDS.includes(row.category) ? row.category : CATEGORY_IDS[0];
+  const category = isValidCategorySlug(row.category) ? row.category : CATEGORY_IDS[0];
   const path = typeof row.storage_path === "string" ? row.storage_path.slice(0, LIMITS.photoPath) : "";
   const demoUrl = typeof row.demoUrl === "string" && row.demoUrl.startsWith("./assets/") ? row.demoUrl : "";
   const mobileDemoUrl =
@@ -479,6 +551,7 @@ function coerceContent(raw, { forPublic = false } = {}) {
     gallery: {
       title: cleanLine(gallery.title, LIMITS.galleryTitle),
       intro: cleanText(gallery.intro, LIMITS.galleryIntro),
+      customCategories: normalizeCustomCategories(gallery.customCategories),
     },
     equipment: {
       title: cleanLine(equipment.title, LIMITS.equipmentTitle),
@@ -590,6 +663,30 @@ export function validateContent(content) {
   requiredLine(c.about?.body, "about.body", "Descripción general", LIMITS.aboutBody);
   requiredLine(c.gallery?.title, "gallery.title", "Título de galería", LIMITS.galleryTitle);
   optionalText(c.gallery?.intro, "gallery.intro", "Introducción de galería", LIMITS.galleryIntro);
+  if (c.gallery?.customCategories !== undefined) {
+    if (!Array.isArray(c.gallery.customCategories)) {
+      add("gallery.customCategories", "Categorías personalizadas: la lista no es válida.");
+    } else {
+      if (c.gallery.customCategories.length > MAX_CUSTOM_CATEGORIES) {
+        add("gallery.customCategories", `Categorías personalizadas: admitimos hasta ${MAX_CUSTOM_CATEGORIES}.`);
+      }
+      const seenCategories = new Set(CATEGORY_IDS);
+      c.gallery.customCategories.forEach((item, index) => {
+        const id = typeof item?.id === "string" ? item.id : "";
+        const label = typeof item?.label === "string" ? item.label : "";
+        const path = `gallery.customCategories.${index}`;
+        if (!isValidCategorySlug(id) || normalizeCategorySlug(id) !== id) {
+          add(`${path}.id`, `Categoría ${index + 1}: el identificador no es válido.`);
+        } else if (seenCategories.has(id)) {
+          add(`${path}.id`, `Categoría ${index + 1}: “${id}” está repetida o reservada.`);
+        }
+        seenCategories.add(id);
+        if (label.length < 2 || label.length > CATEGORY_LABEL_MAX || normalizeCategoryLabel(label) !== label || !normalizeCategorySlug(label)) {
+          add(`${path}.label`, `Categoría ${index + 1}: el nombre debe tener entre 2 y ${CATEGORY_LABEL_MAX} caracteres, sin etiquetas HTML.`);
+        }
+      });
+    }
+  }
   requiredLine(c.equipment?.title, "equipment.title", "Título de equipamiento", LIMITS.equipmentTitle);
   optionalText(c.equipment?.intro, "equipment.intro", "Introducción de equipamiento", LIMITS.equipmentIntro);
 

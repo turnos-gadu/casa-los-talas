@@ -11,11 +11,13 @@ export const PHOTO_CROP = Object.freeze({
   aspect: 3 / 4,
   outputWidth: 900,
   outputHeight: 1200,
-  minZoom: 1,
+  defaultZoom: 1,
+  absoluteMinZoom: 0.1,
   maxZoom: 3,
   zoomStep: 0.1,
   previewWidth: 720,
   previewHeight: 960,
+  background: "#FAF9F6",
 });
 
 function normalizeType(type) {
@@ -171,7 +173,7 @@ export async function createCropSource(blob) {
 }
 
 export function defaultCropState() {
-  return { zoom: PHOTO_CROP.minZoom, offsetX: 0, offsetY: 0 };
+  return { zoom: PHOTO_CROP.defaultZoom, offsetX: 0, offsetY: 0 };
 }
 
 function finiteNumber(value, fallback) {
@@ -180,21 +182,40 @@ function finiteNumber(value, fallback) {
 }
 
 /**
+ * Mínimo dinámico por imagen: por debajo de 100 % se ven los bordes
+ * rellenados con el fondo neutro; este piso permite ver la foto completa.
+ * Se redondea hacia abajo al 1 % para no recortar ni un píxel al ajustar.
+ */
+export function getMinCropZoom(imageWidth, imageHeight) {
+  const sourceWidth = Math.max(1, finiteNumber(imageWidth, 1));
+  const sourceHeight = Math.max(1, finiteNumber(imageHeight, 1));
+  const frameWidth = PHOTO_CROP.outputWidth;
+  const frameHeight = PHOTO_CROP.outputHeight;
+  const baseScale = Math.max(frameWidth / sourceWidth, frameHeight / sourceHeight);
+  const coverWidth = sourceWidth * baseScale;
+  const coverHeight = sourceHeight * baseScale;
+  const fitZoom = Math.min(frameWidth / coverWidth, frameHeight / coverHeight);
+  const floored = Math.floor(fitZoom * 100) / 100;
+  return Math.min(1, Math.max(PHOTO_CROP.absoluteMinZoom, floored));
+}
+
+/**
  * Coordenadas del recorte en píxeles del marco de salida (900×1200).
- * Los desplazamientos son relativos al centro y nunca dejan huecos:
- * en zoom 1 la imagen siempre cubre el marco completo.
+ * En zoom 1 la imagen siempre cubre el marco completo. Por debajo del 100 %
+ * queda dentro del marco, con fondo neutro, y el pan no puede sacarla de él.
  */
 export function getCropMetrics(imageWidth, imageHeight, crop = {}) {
   const sourceWidth = Math.max(1, finiteNumber(imageWidth, 1));
   const sourceHeight = Math.max(1, finiteNumber(imageHeight, 1));
   const frameWidth = PHOTO_CROP.outputWidth;
   const frameHeight = PHOTO_CROP.outputHeight;
-  const zoom = Math.min(PHOTO_CROP.maxZoom, Math.max(PHOTO_CROP.minZoom, finiteNumber(crop.zoom, 1)));
+  const minZoom = getMinCropZoom(sourceWidth, sourceHeight);
+  const zoom = Math.min(PHOTO_CROP.maxZoom, Math.max(minZoom, finiteNumber(crop.zoom, PHOTO_CROP.defaultZoom)));
   const baseScale = Math.max(frameWidth / sourceWidth, frameHeight / sourceHeight);
   const drawWidth = sourceWidth * baseScale * zoom;
   const drawHeight = sourceHeight * baseScale * zoom;
-  const maxOffsetX = Math.max(0, (drawWidth - frameWidth) / 2);
-  const maxOffsetY = Math.max(0, (drawHeight - frameHeight) / 2);
+  const maxOffsetX = Math.abs(drawWidth - frameWidth) / 2;
+  const maxOffsetY = Math.abs(drawHeight - frameHeight) / 2;
   const rawOffsetX = Math.min(maxOffsetX, Math.max(-maxOffsetX, finiteNumber(crop.offsetX, 0)));
   const rawOffsetY = Math.min(maxOffsetY, Math.max(-maxOffsetY, finiteNumber(crop.offsetY, 0)));
   const offsetX = rawOffsetX === 0 ? 0 : rawOffsetX;
@@ -228,6 +249,8 @@ export function drawCroppedImage(context, source, imageWidth, imageHeight, crop,
   context.beginPath();
   context.rect(0, 0, canvasWidth, canvasHeight);
   context.clip();
+  context.fillStyle = PHOTO_CROP.background;
+  context.fillRect(0, 0, canvasWidth, canvasHeight);
   context.imageSmoothingEnabled = true;
   context.imageSmoothingQuality = "high";
   context.drawImage(
