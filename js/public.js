@@ -164,9 +164,18 @@ function syncStickyHeaderOffset() {
   if (height > 0) document.documentElement.style.setProperty("--site-header-height", `${height}px`);
 }
 
+function syncBackToTop() {
+  const button = $("#back-to-top");
+  if (!button) return;
+  const show = !$("#contenido").hidden && window.scrollY > window.innerHeight * 0.7;
+  button.hidden = !show;
+  button.classList.toggle("is-visible", show);
+}
+
 function showState(kind) {
   $("#page-loader").hidden = true;
   $("#site-header").hidden = true;
+  $("#back-to-top").hidden = true;
   $("#contenido").hidden = true;
   $("#site-footer").hidden = true;
   $("#whatsapp-float").hidden = true;
@@ -187,6 +196,7 @@ function showSite() {
   $("#site-footer").hidden = false;
   document.body.dataset.ready = "true";
   syncStickyHeaderOffset();
+  syncBackToTop();
 }
 
 function setBrand(content) {
@@ -299,7 +309,7 @@ function renderGallerySection(content) {
       "Todos",
       el("span", { class: "filter__count", text: String(counts.get("all")) }),
     ),
-    ...state.categories.map((category) =>
+    ...state.categories.filter((category) => counts.get(category.id) > 0).map((category) =>
       el("button", { class: "filter", type: "button", dataset: { category: category.id }, "aria-pressed": "false" },
         category.label,
         el("span", { class: "filter__count", text: String(counts.get(category.id)) }),
@@ -621,7 +631,7 @@ function renderLocation(content) {
                   target: "_blank",
                   rel: "noopener noreferrer",
                 },
-                "Ver ruta en Maps",
+                "Abrir ruta en Maps",
                 icon("external", { size: 15 }),
               )
             : null,
@@ -1696,6 +1706,8 @@ function bindStaticUi() {
   $("#gallery-viewport").addEventListener("scroll", onGalleryScroll, { passive: true });
   window.addEventListener("resize", debounce(updateGalleryControls, 120));
   window.addEventListener("resize", debounce(syncStickyHeaderOffset, 120), { passive: true });
+  window.addEventListener("scroll", syncBackToTop, { passive: true });
+  window.addEventListener("resize", debounce(syncBackToTop, 120), { passive: true });
   if ("ResizeObserver" in window) {
     const header = $("#site-header");
     if (header) new ResizeObserver(syncStickyHeaderOffset).observe(header);
@@ -1710,6 +1722,11 @@ function bindStaticUi() {
     } catch {
       announce("No pudimos copiar el número. Mantené presionado el teléfono para copiarlo.", { tone: "error", timeout: 5000 });
     }
+  });
+
+  $("#back-to-top").addEventListener("click", () => {
+    const reduceMotion = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+    window.scrollTo({ top: 0, behavior: reduceMotion ? "auto" : "smooth" });
   });
 
   document.addEventListener("click", (event) => {

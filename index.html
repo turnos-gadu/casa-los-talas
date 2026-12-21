@@ -44,14 +44,16 @@
     <main id="contenido" class="site-main" hidden>
       <section class="hero" id="inicio" aria-labelledby="hero-title">
         <div class="hero__spread wrap">
-          <div class="hero__copy">
-            <p class="hero__zone">
-              <span class="icon-slot" data-icon="pin" aria-hidden="true"></span>
-              <span id="hero-zone"></span>
-            </p>
-            <h1 id="hero-title" class="hero__title"></h1>
-            <p id="hero-description" class="hero__description"></p>
-            <p id="hero-price" class="hero__price" hidden></p>
+          <div class="hero__lead">
+            <div class="hero__copy">
+              <p class="hero__zone">
+                <span class="icon-slot" data-icon="pin" aria-hidden="true"></span>
+                <span id="hero-zone"></span>
+              </p>
+              <h1 id="hero-title" class="hero__title"></h1>
+              <p id="hero-description" class="hero__description"></p>
+              <p id="hero-price" class="hero__price" hidden></p>
+            </div>
             <div class="hero__actions">
               <a id="explore-link" class="button button--accent" href="#galeria">
                 Explorar la casa
@@ -264,12 +266,15 @@
       </div>
       <div class="wrap footer__bottom">
         <p>
-          © <span id="footer-year"></span> <span data-brand-name>Casa Los Talas</span>. Todos los derechos reservados.
+          © <span id="footer-year"></span> <span data-brand-name>Casa Los Talas</span>.
           <span class="footer__credit">· Creado por <a href="https://www.instagram.com/jacinto.cards" target="_blank" rel="noopener noreferrer">jacinto.cards</a></span>
         </p>
-        <a href="#inicio">Volver arriba <span class="icon-slot" data-icon="arrowUp" aria-hidden="true"></span></a>
       </div>
     </footer>
+
+    <button id="back-to-top" class="back-to-top" type="button" aria-label="Volver arriba" hidden>
+      <span class="icon-slot" data-icon="arrowUp" aria-hidden="true"></span>
+    </button>
 
     <aside class="floating-contact" aria-label="Contacto rápido por WhatsApp">
       <a id="whatsapp-float" class="whatsapp-float" href="#contacto" target="_blank" rel="noopener noreferrer" aria-label="Consultar por WhatsApp" data-whatsapp-cta hidden>
