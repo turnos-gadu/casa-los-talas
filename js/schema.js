@@ -60,6 +60,7 @@ export const LIMITS = Object.freeze({
   pricePeriod: 40,
   priceNote: 120,
   factLabel: 80,
+  factDetail: 240,
   aboutTitle: 120,
   aboutBody: 1600,
   galleryTitle: 120,
@@ -757,13 +758,13 @@ function listOfObjects(value) {
 }
 
 function legacyFactItems(facts) {
-  const countLabel = (value, singular, plural) => `${value === 1 ? singular : plural}: ${formatNumber(value)}`;
+  const countDetail = (value, singular, plural) => `${formatNumber(value)} ${value === 1 ? singular : plural}`;
   return [
-    { id: "bedrooms", icon: "bed", label: countLabel(facts.bedrooms, "Dormitorio", "Dormitorios") },
-    { id: "bathrooms", icon: "bath", label: countLabel(facts.bathrooms, "Baño", "Baños") },
-    { id: "rooms", icon: "home", label: countLabel(facts.rooms, "Ambiente", "Ambientes") },
-    { id: "parking", icon: "car", label: countLabel(facts.parking, "Cochera", "Cocheras") },
-    { id: "areaM2", icon: "ruler", label: `Superficie: ${formatNumber(facts.areaM2)} m²` },
+    { id: "bedrooms", icon: "bed", label: "Dorm.", detail: countDetail(facts.bedrooms, "dormitorio", "dormitorios") },
+    { id: "bathrooms", icon: "bath", label: "Baño", detail: countDetail(facts.bathrooms, "baño", "baños") },
+    { id: "rooms", icon: "home", label: "Amb.", detail: countDetail(facts.rooms, "ambiente", "ambientes") },
+    { id: "parking", icon: "car", label: "Cochera", detail: countDetail(facts.parking, "cochera", "cocheras") },
+    { id: "areaM2", icon: "ruler", label: "m²", detail: `${formatNumber(facts.areaM2)} m²` },
   ];
 }
 
@@ -784,6 +785,7 @@ export function normalizeFactItems(value) {
         id,
         icon: FACT_ICON_IDS.includes(item.icon) ? item.icon : "info",
         label: cleanLine(item.label, LIMITS.factLabel),
+        detail: cleanText(item.detail, LIMITS.factDetail),
       };
     });
 }
@@ -1034,7 +1036,8 @@ export function validateContent(content) {
       if (!FACT_ICON_IDS.includes(item?.icon)) {
         add(`facts.items.${index}.icon`, `Ficha ${index + 1}: elegí un ícono válido.`);
       }
-      requiredLine(item?.label, `facts.items.${index}.label`, `Ficha ${index + 1} · texto accesible`, LIMITS.factLabel);
+      requiredLine(item?.label, `facts.items.${index}.label`, `Ficha ${index + 1} · etiqueta breve`, LIMITS.factLabel);
+      optionalText(item?.detail, `facts.items.${index}.detail`, `Ficha ${index + 1} · detalle`, LIMITS.factDetail);
     });
   }
 

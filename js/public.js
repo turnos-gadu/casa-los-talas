@@ -71,6 +71,8 @@ const state = {
 let scrollFrame = 0;
 let whatsappRevealTimer = 0;
 let whatsappRevealReady = false;
+let factItems = [];
+let activeFactIndex = -1;
 let reviewPhotoSequence = 0;
 const REVIEW_MIN_FILL_MS = 1800;
 const REVIEW_COOLDOWN_MS = 60000;
@@ -251,24 +253,117 @@ function createFactIcon(name) {
   return svg;
 }
 
+function ensureFactDetail() {
+  let panel = $("#fact-detail");
+  if (!panel) {
+    panel = el("div", {
+      id: "fact-detail",
+      class: "fact-detail",
+      role: "region",
+      "aria-live": "polite",
+      "aria-atomic": "true",
+      hidden: true,
+    });
+    $("#facts").insertAdjacentElement("afterend", panel);
+  }
+  return panel;
+}
+
+function closeFactDetail({ restoreFocus = false } = {}) {
+  const panel = $("#fact-detail");
+  const activeButton = activeFactIndex >= 0 ? $(`#facts .fact__button[data-fact-index="${activeFactIndex}"]`) : null;
+  if (panel) {
+    panel.hidden = true;
+    setChildren(panel);
+    panel.removeAttribute("aria-label");
+  }
+  for (const button of $$("#facts .fact__button")) button.setAttribute("aria-expanded", "false");
+  activeFactIndex = -1;
+  if (restoreFocus && activeButton) activeButton.focus({ preventScroll: true });
+}
+
+function openFactDetail(index, button) {
+  const fact = factItems[index];
+  const panel = ensureFactDetail();
+  if (!fact || !panel) return;
+  setChildren(
+    panel,
+    el("p", { class: "fact-detail__title", text: fact.label }),
+    el("p", { class: "fact-detail__text", text: fact.detail || fact.label }),
+  );
+  panel.setAttribute("aria-label", fact.label);
+  panel.hidden = false;
+  activeFactIndex = index;
+  for (const candidate of $$("#facts .fact__button")) {
+    candidate.setAttribute("aria-expanded", String(candidate === button));
+  }
+}
+
+function handleFactDetailClick(event) {
+  const button = event.target instanceof Element ? event.target.closest("#facts .fact__button") : null;
+  if (!button) return;
+  const index = Number(button.dataset.factIndex);
+  if (!Number.isInteger(index)) return;
+  if (activeFactIndex === index) {
+    closeFactDetail();
+    return;
+  }
+  openFactDetail(index, button);
+}
+
+function handleFactDetailOutside(event) {
+  if (activeFactIndex < 0) return;
+  const target = event.target instanceof Element ? event.target : null;
+  if (target?.closest("#facts .fact__button") || target?.closest("#fact-detail")) return;
+  closeFactDetail();
+}
+
+function handleFactDetailKeydown(event) {
+  if (event.key !== "Escape" || activeFactIndex < 0) return;
+  event.preventDefault();
+  closeFactDetail({ restoreFocus: true });
+}
+
 function renderFacts(content) {
+  closeFactDetail();
+  factItems = [];
   const items = Array.isArray(content.facts?.items) ? content.facts.items.filter((fact) => fact?.label) : [];
   if (!items.length) {
     setChildren($("#facts"));
+    const panel = $("#fact-detail");
+    if (panel) {
+      panel.hidden = true;
+      setChildren(panel);
+    }
     $("#facts-band").hidden = true;
     return;
   }
+  factItems = items;
   setChildren(
     $("#facts"),
-    ...items.map((fact) =>
-      el(
+    ...items.map((fact, index) => {
+      const accessibleName = fact.detail ? `${fact.label}: ${fact.detail}` : fact.label;
+      return el(
         "li",
-        { class: "fact", title: fact.label, "aria-label": fact.label },
-        createFactIcon(fact.icon),
-        el("span", { class: "visually-hidden", text: fact.label }),
-      ),
-    ),
+        { class: "fact" },
+        el(
+          "button",
+          {
+            class: "fact__button",
+            type: "button",
+            "aria-label": accessibleName,
+            "aria-expanded": "false",
+            "aria-controls": "fact-detail",
+            title: accessibleName,
+            dataset: { factIndex: String(index) },
+          },
+          createFactIcon(fact.icon),
+          el("span", { class: "fact__label", text: fact.label }),
+        ),
+      );
+    }),
   );
+  ensureFactDetail();
   $("#facts-band").hidden = false;
 }
 
@@ -1747,6 +1842,9 @@ function bindStaticUi() {
     const button = event.target instanceof Element ? event.target.closest("[data-show-all]") : null;
     if (button) setGalleryFilter("all");
   });
+  $("#facts").addEventListener("click", handleFactDetailClick);
+  document.addEventListener("pointerdown", handleFactDetailOutside);
+  document.addEventListener("keydown", handleFactDetailKeydown);
   $("#gallery-prev").addEventListener("click", () => scrollGallery(-1));
   $("#gallery-next").addEventListener("click", () => scrollGallery(1));
   $("#gallery-viewport").addEventListener("scroll", onGalleryScroll, { passive: true });
