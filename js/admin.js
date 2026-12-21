@@ -665,14 +665,6 @@ function buildPanels() {
         makeField({ label: "Descripción general", path: "about.body", type: "textarea", rows: 7, maxlength: LIMITS.aboutBody, required: true, wide: true, hint: "Separá los párrafos con una línea en blanco." }),
       ]),
     ]),
-    panelSection("Aviso de contenido de ejemplo", "Mientras esté activo, la landing muestra una franja que aclara que las fotos y los datos son de muestra.", [
-      makeCheckbox({
-        label: "Mostrar aviso de contenido de ejemplo",
-        description: "Desactivalo cuando reemplaces las fotos, los textos y el contacto por los reales.",
-        path: "meta.isDemo",
-        wide: true,
-      }),
-    ]),
   );
 
   const galleryPanel = $("#panel-galeria");
@@ -1046,6 +1038,10 @@ function applyWorkspaceData({ contentRow, photos }) {
     state.hasRemoteContent = false;
     state.baseline = null;
   }
+  // El modo demo se decide por configuración del build, no por un flag
+  // guardado en site_content. Limpiarlo evita bloquear el WhatsApp real.
+  if (state.content.meta && typeof state.content.meta === "object") state.content.meta.isDemo = false;
+  if (state.hasRemoteContent) state.baseline = JSON.stringify(state.content);
   state.photos = sortPhotos(photos);
   state.tab = "contenido";
   applyBrandLabels();
@@ -1248,6 +1244,7 @@ async function handleSaveContent(event) {
     return;
   }
   const payload = prepareContentForSave(state.content);
+  if (!state.demo) payload.meta.isDemo = false;
   if (new TextEncoder().encode(JSON.stringify(payload)).length > CONTENT_MAX_BYTES) {
     const message = "El contenido es demasiado extenso para guardarlo. Acortá algunos textos o reducí la cantidad de elementos.";
     showFormMessage(message, "error");
@@ -1276,6 +1273,7 @@ async function handleSaveContent(event) {
         throw Object.assign(new Error("Respuesta inesperada"), { code: "unexpected" });
       }
       state.content = contentForAdmin(saved.content ?? payload);
+      if (state.content.meta && typeof state.content.meta === "object") state.content.meta.isDemo = false;
       state.version = Number(saved.version);
       state.baseline = JSON.stringify(state.content);
       state.hasRemoteContent = true;
@@ -1737,7 +1735,7 @@ async function handleReviewFormSubmit(event) {
     } else {
       const { data, error } = await state.client
         .from("reviews")
-        .insert({ ...result.review, status: "approved", approved_at: now })
+        .insert({ ...result.review, status: "approved", approved_at: now }, { defaultToNull: false })
         .select(REVIEW_COLUMNS)
         .single();
       if (error || !data) throw error ?? new Error("review_insert");

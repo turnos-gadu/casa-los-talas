@@ -89,6 +89,7 @@ const MAP_INPUT_MAX = 8192;
 const MAP_QUERY_MAX = 300;
 export const REFERENCE_MAP_URL = "https://maps.app.goo.gl/Qo4JvHX1frKmDHGA9";
 export const EXAMPLE_WHATSAPP_NUMBER = "5491155550100";
+export const LEGACY_EXAMPLE_WHATSAPP_NUMBER = "5493547469000";
 export const NEARBY_DRAFT_PREFIX = "Borrador a verificar";
 export const NEARBY_DRAFT_DETAIL = `${NEARBY_DRAFT_PREFIX} · sin distancia confirmada.`;
 export const REFERENCE_LOCATION_INTRO = "La casa está en una zona residencial. Consultá la ubicación exacta y los puntos de cercanía en Google Maps.";
@@ -656,6 +657,12 @@ export function normalizeWhatsApp(value) {
     .replace(/\D/g, "")
     .replace(/^0+/, "")
     .slice(0, 15);
+}
+
+/** Números de demostración conocidos: nunca deben abrir un chat real. */
+export function isExampleWhatsApp(value) {
+  const digits = normalizeWhatsApp(value);
+  return digits === EXAMPLE_WHATSAPP_NUMBER || digits === LEGACY_EXAMPLE_WHATSAPP_NUMBER;
 }
 
 export function phoneDigits(value) {

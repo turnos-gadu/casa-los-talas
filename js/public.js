@@ -1,6 +1,5 @@
 import {
   AVAILABILITY_STATUSES,
-  EXAMPLE_WHATSAPP_NUMBER,
   REFERENCE_LOCATION_INTRO,
   REFERENCE_MAP_URL,
   REVIEW_PHOTOS_BUCKET,
@@ -11,13 +10,13 @@ import {
   getGalleryCategories,
   isAllowedMapEmbed,
   isAllowedMapLink,
+  isExampleWhatsApp,
   looksLikeSecretKey,
   modeLabel,
   normalizeContent,
   normalizePhotoRow,
   normalizeReviewInput,
   normalizeReviewRow,
-  normalizeWhatsApp,
   nearbyDraftSuggestions,
   resolvePhotoUrl,
   safeReviewPhotoSignedUrl,
@@ -156,7 +155,7 @@ async function loadModel(config) {
   const photos = sortPhotos(
     (photosResult.data ?? []).map((row) => normalizePhotoRow(row, { forPublic: true })).filter(Boolean),
   );
-  return { kind: "ready", content, photos, isDemo: content.meta.isDemo === true };
+  return { kind: "ready", content, photos, isDemo: false };
 }
 
 function showState(kind) {
@@ -665,7 +664,7 @@ function setupContactLinks(content) {
   const tel = telHref(phone);
   const wa = whatsAppHref(contact.whatsapp, contact.whatsappMessage);
   state.hasWhatsApp = Boolean(wa);
-  state.whatsappIsExample = Boolean(wa) && (state.isDemo || normalizeWhatsApp(contact.whatsapp) === EXAMPLE_WHATSAPP_NUMBER);
+  state.whatsappIsExample = Boolean(wa) && (state.isDemo || isExampleWhatsApp(contact.whatsapp));
 
   const phoneDisplay = $("#contact-phone-display");
   phoneDisplay.textContent = phone || (wa ? "Atención por WhatsApp" : "");
@@ -1139,6 +1138,12 @@ async function uploadReviewPhotos(photos) {
   }
 }
 
+function isMissingReviewRpcError(error) {
+  const code = String(error?.code ?? "");
+  const message = String(error?.message ?? "").toLowerCase();
+  return code === "PGRST202" || /could not find the function|function .*submit_public_review.* does not exist/.test(message);
+}
+
 function resetReviewForm() {
   const form = $("#review-form");
   if (form) form.reset();
@@ -1321,14 +1326,24 @@ async function handleReviewSubmit(event) {
     } else {
       if (!state.publicClient) state.publicClient = createReader(state.config);
       uploadedPaths = await uploadReviewPhotos(photosForSubmit);
-      const payload = {
-        name: result.review.name,
-        rating: result.review.rating,
-        comment: result.review.comment,
-      };
-      if (uploadedPaths.length) payload.photo_paths = uploadedPaths;
-      const { error } = await state.publicClient.from("reviews").insert(payload);
-      if (error) throw error;
+      const { error: rpcError } = await state.publicClient.rpc("submit_public_review", {
+        p_name: result.review.name,
+        p_rating: result.review.rating,
+        p_comment: result.review.comment,
+        p_photo_paths: uploadedPaths,
+      });
+      if (rpcError) {
+        if (!isMissingReviewRpcError(rpcError)) throw rpcError;
+        // Compatibilidad mientras no se aplicó la migración 0005.
+        const payload = {
+          name: result.review.name,
+          rating: result.review.rating,
+          comment: result.review.comment,
+        };
+        if (uploadedPaths.length) payload.photo_paths = uploadedPaths;
+        const { error: insertError } = await state.publicClient.from("reviews").insert(payload, { defaultToNull: false });
+        if (insertError) throw insertError;
+      }
     }
     try {
       window.localStorage.setItem(REVIEW_STORAGE_KEY, String(Date.now()));
@@ -1358,7 +1373,9 @@ function renderPage(model) {
   state.photos = model.photos;
   state.galleryPhotos = state.photos.slice(1);
   state.categories = getGalleryCategories(model.content.gallery?.customCategories, state.galleryPhotos);
-  state.isDemo = model.isDemo || model.content.meta.isDemo;
+  // El modo demo depende de la configuración del build, nunca de un flag
+  // obsoleto que pueda haber quedado guardado dentro de site_content.
+  state.isDemo = state.config.demo === true;
   state.category = "all";
   setBrand(model.content);
   renderHero(model.content);
