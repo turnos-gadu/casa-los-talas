@@ -224,7 +224,12 @@ function renderFacts(content) {
 function syncHeroCover() {
   const hero = $(".hero");
   const cover = state.photos[0];
-  const coverUrl = cover ? cover.mobileDemoUrl || resolvePhotoUrl(cover, state.config) : "";
+  const primaryUrl = cover ? resolvePhotoUrl(cover, state.config) : "";
+  const legacyMobileUrl = cover?.mobileDemoUrl || "";
+  // En móvil priorizamos la portada principal; el demo conserva su
+  // recorte vertical antiguo solo para escritorio, que no cambia en esta ronda.
+  const preferPrimary = globalThis.matchMedia?.("(max-width: 719.98px)").matches ?? false;
+  const coverUrl = preferPrimary ? primaryUrl || legacyMobileUrl : legacyMobileUrl || primaryUrl;
   const heroImage = $("#hero-image");
   const placeholder = $("#hero-cover-missing");
   if (cover && coverUrl) {

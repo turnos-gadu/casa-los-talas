@@ -6,18 +6,35 @@ const MIME_ALIASES = new Map([
   ["image/pjpeg", "image/jpeg"],
 ]);
 
-/** Encuadre vertical fijo del editor y de la exportación. */
+/** Proporciones de recorte disponibles en el editor. */
+export const PHOTO_CROP_ASPECTS = Object.freeze([
+  Object.freeze({ id: "3:4", label: "Vertical 3:4", shortLabel: "3:4", width: 900, height: 1200 }),
+  Object.freeze({ id: "4:3", label: "Horizontal 4:3", shortLabel: "4:3", width: 1200, height: 900 }),
+  Object.freeze({ id: "16:10", label: "Panorámica 16:10", shortLabel: "16:10", width: 1280, height: 800 }),
+  Object.freeze({ id: "1:1", label: "Cuadrada 1:1", shortLabel: "1:1", width: 1080, height: 1080 }),
+  Object.freeze({ id: "free", label: "Libre (proporción original)", shortLabel: "Libre", width: 0, height: 0 }),
+]);
+
+/**
+ * Encuadre del editor. El zoom se mide relativo a la escala que cubre el marco:
+ * 1 es el mínimo y nunca deja fondo ni franjas; "free" conserva la proporción
+ * original de cada imagen.
+ */
 export const PHOTO_CROP = Object.freeze({
-  aspect: 3 / 4,
-  outputWidth: 900,
-  outputHeight: 1200,
+  defaultAspect: "3:4",
+  maxOutputEdge: 1200,
+  previewMaxEdge: 960,
   defaultZoom: 1,
-  absoluteMinZoom: 0.1,
+  absoluteMinZoom: 1,
   maxZoom: 3,
   zoomStep: 0.1,
+  // Compatibilidad con encuadre vertical original.
+  outputWidth: 900,
+  outputHeight: 1200,
   previewWidth: 720,
   previewHeight: 960,
-  background: "#FAF9F6",
+  aspect: 3 / 4,
+  background: "#f3efe6",
 });
 
 function normalizeType(type) {
@@ -186,56 +203,87 @@ export async function createCropSource(blob) {
   };
 }
 
-export function defaultCropState() {
-  return { zoom: PHOTO_CROP.defaultZoom, offsetX: 0, offsetY: 0 };
-}
-
 function finiteNumber(value, fallback) {
   const number = Number(value);
   return Number.isFinite(number) ? number : fallback;
 }
 
-/**
- * Mínimo dinámico por imagen: por debajo de 100 % se ven los bordes
- * rellenados con el fondo neutro; este piso permite ver la foto completa.
- * Se redondea hacia abajo al 1 % para no recortar ni un píxel al ajustar.
- */
-export function getMinCropZoom(imageWidth, imageHeight) {
-  const sourceWidth = Math.max(1, finiteNumber(imageWidth, 1));
-  const sourceHeight = Math.max(1, finiteNumber(imageHeight, 1));
-  const frameWidth = PHOTO_CROP.outputWidth;
-  const frameHeight = PHOTO_CROP.outputHeight;
-  const baseScale = Math.max(frameWidth / sourceWidth, frameHeight / sourceHeight);
-  const coverWidth = sourceWidth * baseScale;
-  const coverHeight = sourceHeight * baseScale;
-  const fitZoom = Math.min(frameWidth / coverWidth, frameHeight / coverHeight);
-  const floored = Math.floor(fitZoom * 100) / 100;
-  return Math.min(1, Math.max(PHOTO_CROP.absoluteMinZoom, floored));
+export function getCropAspect(value) {
+  const id = typeof value === "string" ? value : value?.aspect;
+  return (
+    PHOTO_CROP_ASPECTS.find((item) => item.id === id) ??
+    PHOTO_CROP_ASPECTS.find((item) => item.id === PHOTO_CROP.defaultAspect)
+  );
+}
+
+/** Elige la proporción nominal más cercana; si no coincide, conserva la original. */
+export function detectCropAspect(imageWidth, imageHeight) {
+  const width = Math.max(1, finiteNumber(imageWidth, 1));
+  const height = Math.max(1, finiteNumber(imageHeight, 1));
+  const ratio = width / height;
+  let best = null;
+  for (const item of PHOTO_CROP_ASPECTS) {
+    if (!item.width || !item.height) continue;
+    const diff = Math.abs(ratio - item.width / item.height);
+    if (!best || diff < best.diff) best = { id: item.id, diff };
+  }
+  return best && best.diff <= 0.02 ? best.id : "free";
+}
+
+export function defaultCropState(aspect = PHOTO_CROP.defaultAspect) {
+  return { zoom: PHOTO_CROP.defaultZoom, offsetX: 0, offsetY: 0, aspect: getCropAspect(aspect).id };
 }
 
 /**
- * Coordenadas del recorte en píxeles del marco de salida (900×1200).
- * En zoom 1 la imagen siempre cubre el marco completo. Por debajo del 100 %
- * queda dentro del marco, con fondo neutro, y el pan no puede sacarla de él.
+ * Dimensiones del marco de salida para la proporción elegida. "free" usa la
+ * proporción original de la imagen, con el lado mayor limitado a 1200 px.
+ */
+export function getCropFrame(imageWidth, imageHeight, crop = {}) {
+  const aspect = getCropAspect(crop);
+  if (aspect.width && aspect.height) {
+    return { id: aspect.id, label: aspect.label, shortLabel: aspect.shortLabel, width: aspect.width, height: aspect.height };
+  }
+  const sourceWidth = Math.max(1, Math.round(finiteNumber(imageWidth, 1)));
+  const sourceHeight = Math.max(1, Math.round(finiteNumber(imageHeight, 1)));
+  const scale = Math.min(1, PHOTO_CROP.maxOutputEdge / Math.max(sourceWidth, sourceHeight));
+  return {
+    id: "free",
+    label: aspect.label,
+    shortLabel: aspect.shortLabel,
+    width: Math.max(1, Math.round(sourceWidth * scale)),
+    height: Math.max(1, Math.round(sourceHeight * scale)),
+  };
+}
+
+/**
+ * El zoom 1 es la escala que cubre el marco completo para cualquier proporción.
+ * No se permite bajar de allí: así la exportación nunca agrega fondos ni franjas.
+ */
+export function getMinCropZoom() {
+  return PHOTO_CROP.absoluteMinZoom;
+}
+
+/**
+ * Coordenadas del recorte en píxeles del marco de salida elegido.
+ * En zoom 1 la imagen cubre el marco; el pan nunca puede dejar un borde vacío.
  */
 export function getCropMetrics(imageWidth, imageHeight, crop = {}) {
   const sourceWidth = Math.max(1, finiteNumber(imageWidth, 1));
   const sourceHeight = Math.max(1, finiteNumber(imageHeight, 1));
-  const frameWidth = PHOTO_CROP.outputWidth;
-  const frameHeight = PHOTO_CROP.outputHeight;
-  const minZoom = getMinCropZoom(sourceWidth, sourceHeight);
+  const frame = getCropFrame(sourceWidth, sourceHeight, crop);
+  const minZoom = getMinCropZoom(sourceWidth, sourceHeight, crop);
   const zoom = Math.min(PHOTO_CROP.maxZoom, Math.max(minZoom, finiteNumber(crop.zoom, PHOTO_CROP.defaultZoom)));
-  const baseScale = Math.max(frameWidth / sourceWidth, frameHeight / sourceHeight);
+  const baseScale = Math.max(frame.width / sourceWidth, frame.height / sourceHeight);
   const drawWidth = sourceWidth * baseScale * zoom;
   const drawHeight = sourceHeight * baseScale * zoom;
-  const maxOffsetX = Math.abs(drawWidth - frameWidth) / 2;
-  const maxOffsetY = Math.abs(drawHeight - frameHeight) / 2;
+  const maxOffsetX = Math.abs(drawWidth - frame.width) / 2;
+  const maxOffsetY = Math.abs(drawHeight - frame.height) / 2;
   const rawOffsetX = Math.min(maxOffsetX, Math.max(-maxOffsetX, finiteNumber(crop.offsetX, 0)));
   const rawOffsetY = Math.min(maxOffsetY, Math.max(-maxOffsetY, finiteNumber(crop.offsetY, 0)));
   const offsetX = rawOffsetX === 0 ? 0 : rawOffsetX;
   const offsetY = rawOffsetY === 0 ? 0 : rawOffsetY;
-  const rawDrawX = (frameWidth - drawWidth) / 2 + offsetX;
-  const rawDrawY = (frameHeight - drawHeight) / 2 + offsetY;
+  const rawDrawX = (frame.width - drawWidth) / 2 + offsetX;
+  const rawDrawY = (frame.height - drawHeight) / 2 + offsetY;
 
   return {
     zoom,
@@ -247,24 +295,25 @@ export function getCropMetrics(imageWidth, imageHeight, crop = {}) {
     drawHeight,
     maxOffsetX,
     maxOffsetY,
+    frameWidth: frame.width,
+    frameHeight: frame.height,
+    aspect: frame.id,
   };
 }
 
 export function clampCropState(imageWidth, imageHeight, crop = {}) {
   const metrics = getCropMetrics(imageWidth, imageHeight, crop);
-  return { zoom: metrics.zoom, offsetX: metrics.offsetX, offsetY: metrics.offsetY };
+  return { zoom: metrics.zoom, offsetX: metrics.offsetX, offsetY: metrics.offsetY, aspect: metrics.aspect };
 }
 
 export function drawCroppedImage(context, source, imageWidth, imageHeight, crop, canvasWidth, canvasHeight) {
   const metrics = getCropMetrics(imageWidth, imageHeight, crop);
-  const scaleX = canvasWidth / PHOTO_CROP.outputWidth;
-  const scaleY = canvasHeight / PHOTO_CROP.outputHeight;
+  const scaleX = canvasWidth / metrics.frameWidth;
+  const scaleY = canvasHeight / metrics.frameHeight;
   context.save();
   context.beginPath();
   context.rect(0, 0, canvasWidth, canvasHeight);
   context.clip();
-  context.fillStyle = PHOTO_CROP.background;
-  context.fillRect(0, 0, canvasWidth, canvasHeight);
   context.imageSmoothingEnabled = true;
   context.imageSmoothingQuality = "high";
   context.drawImage(
@@ -279,8 +328,12 @@ export function drawCroppedImage(context, source, imageWidth, imageHeight, crop,
 
 export function renderCropPreview(canvas, source, imageWidth, imageHeight, crop) {
   if (!canvas || !source) return false;
-  if (canvas.width !== PHOTO_CROP.previewWidth) canvas.width = PHOTO_CROP.previewWidth;
-  if (canvas.height !== PHOTO_CROP.previewHeight) canvas.height = PHOTO_CROP.previewHeight;
+  const frame = getCropFrame(imageWidth, imageHeight, crop);
+  const scale = PHOTO_CROP.previewMaxEdge / Math.max(frame.width, frame.height);
+  const previewWidth = Math.max(1, Math.round(frame.width * scale));
+  const previewHeight = Math.max(1, Math.round(frame.height * scale));
+  if (canvas.width !== previewWidth) canvas.width = previewWidth;
+  if (canvas.height !== previewHeight) canvas.height = previewHeight;
   const context = canvas.getContext("2d", { alpha: true });
   if (!context) return false;
   context.clearRect(0, 0, canvas.width, canvas.height);
@@ -293,7 +346,8 @@ function canvasToBlob(canvas, mime, quality) {
 }
 
 export async function exportCroppedImage(source, imageWidth, imageHeight, crop) {
-  const { outputWidth: width, outputHeight: height } = PHOTO_CROP;
+  const frame = getCropFrame(imageWidth, imageHeight, crop);
+  const { width, height } = frame;
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
@@ -320,7 +374,7 @@ export async function exportCroppedImage(source, imageWidth, imageHeight, crop) 
     jpegCanvas.height = height;
     const jpegContext = jpegCanvas.getContext("2d", { alpha: false });
     if (!jpegContext) return { ok: false, code: "optimize" };
-    jpegContext.fillStyle = "#FAF9F6";
+    jpegContext.fillStyle = PHOTO_CROP.background;
     jpegContext.fillRect(0, 0, width, height);
     drawCroppedImage(jpegContext, source, imageWidth, imageHeight, crop, width, height);
     for (const quality of [0.84, 0.74, 0.64, 0.54, 0.44, 0.34]) {
@@ -341,6 +395,7 @@ export async function exportCroppedImage(source, imageWidth, imageHeight, crop) 
     blob: output,
     mime: outputMime,
     ext: outputMime === "image/webp" ? "webp" : "jpg",
+    aspect: frame.id,
     width,
     height,
     bytes: output.size,

@@ -42,8 +42,11 @@ import {
   clampCropState,
   createCropSource,
   defaultCropState,
+  detectCropAspect,
   describeImageError,
   exportCroppedImage,
+  getCropAspect,
+  getCropFrame,
   getMinCropZoom,
   renderCropPreview,
 } from "./images.js";
@@ -2274,10 +2277,16 @@ function setCropEmptyMessage(message) {
 function refreshCropControls() {
   const draft = state.photoDraft;
   const ready = Boolean(draft?.cropReady && draft.source);
+  const aspect = getCropAspect(draft?.crop);
   const zoom = ready ? clampCropState(draft.width, draft.height, draft.crop).zoom : PHOTO_CROP.defaultZoom;
-  const minZoom = ready ? getMinCropZoom(draft.width, draft.height) : PHOTO_CROP.absoluteMinZoom;
+  const minZoom = ready ? getMinCropZoom(draft.width, draft.height, draft.crop) : PHOTO_CROP.absoluteMinZoom;
   const controls = $("#photo-crop-controls");
   if (controls) controls.hidden = !ready;
+  const aspectSelect = $("#photo-crop-aspect");
+  if (aspectSelect) {
+    aspectSelect.value = aspect.id;
+    aspectSelect.disabled = !ready || state.photoDialogBusy;
+  }
   for (const [selector, disabled] of [
     ["#photo-zoom-out", !ready || state.photoDialogBusy || zoom <= minZoom + 0.0001],
     ["#photo-zoom-in", !ready || state.photoDialogBusy || zoom >= PHOTO_CROP.maxZoom - 0.0001],
@@ -2311,9 +2320,29 @@ function refreshPhotoCropUi({ emptyMessage } = {}) {
   const ready = Boolean(draft?.cropReady && draft.source);
   const wrapper = $("#photo-preview");
   if (!wrapper) return;
+  const aspect = getCropAspect(draft?.crop);
+  const frame = ready ? getCropFrame(draft.width, draft.height, draft.crop) : null;
+  wrapper.dataset.aspect = aspect.id;
   wrapper.dataset.ready = String(ready);
   const canvas = $("#photo-crop-canvas");
   const empty = $("#photo-preview-empty");
+  const viewport = $("#photo-crop-viewport");
+  const badge = $("#photo-crop-badge");
+  const hint = $("#photo-crop-hint");
+  if (viewport) {
+    viewport.style.aspectRatio = frame ? `${frame.width} / ${frame.height}` : `${PHOTO_CROP.outputWidth} / ${PHOTO_CROP.outputHeight}`;
+    viewport.setAttribute(
+      "aria-label",
+      `Visor de encuadre ${aspect.label}. Arrastrá la foto o usá las flechas para moverla.`,
+    );
+  }
+  if (canvas) canvas.setAttribute("aria-label", `Vista previa del encuadre ${aspect.label}`);
+  if (badge) badge.textContent = aspect.shortLabel;
+  if (hint) {
+    hint.textContent = frame
+      ? `Arrastrá la foto para moverla. El zoom mínimo cubre todo el marco. Salida: ${frame.width} × ${frame.height} px.`
+      : "Arrastrá la foto para moverla. El zoom mínimo cubre todo el marco sin fondos.";
+  }
   if (ready) {
     if (canvas) canvas.hidden = false;
     if (empty) empty.hidden = true;
@@ -2341,6 +2370,13 @@ function resetPhotoDraft() {
   if (viewport) viewport.classList.remove("is-dragging");
   const wrapper = $("#photo-preview");
   if (wrapper) wrapper.dataset.ready = "false";
+  const aspect = getCropAspect(PHOTO_CROP.defaultAspect);
+  if (wrapper) wrapper.dataset.aspect = aspect.id;
+  const aspectSelect = $("#photo-crop-aspect");
+  if (aspectSelect) aspectSelect.value = aspect.id;
+  const badge = $("#photo-crop-badge");
+  if (badge) badge.textContent = aspect.shortLabel;
+  if (viewport) viewport.style.aspectRatio = `${PHOTO_CROP.outputWidth} / ${PHOTO_CROP.outputHeight}`;
   const canvas = $("#photo-crop-canvas");
   if (canvas) {
     canvas.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
@@ -2348,7 +2384,7 @@ function resetPhotoDraft() {
   }
   const empty = $("#photo-preview-empty");
   if (empty) empty.hidden = false;
-  setCropEmptyMessage("Elegí una foto para encuadrarla en 3:4.");
+  setCropEmptyMessage("Elegí una foto para encuadrarla.");
   const controls = $("#photo-crop-controls");
   if (controls) controls.hidden = true;
 }
@@ -2361,7 +2397,8 @@ function applyPhotoCropChange(nextCrop) {
 }
 
 function resetPhotoCropTransform() {
-  applyPhotoCropChange(defaultCropState());
+  const draft = state.photoDraft;
+  applyPhotoCropChange(defaultCropState(getCropAspect(draft?.crop).id));
 }
 
 function changePhotoCropZoom(direction) {
@@ -2369,6 +2406,14 @@ function changePhotoCropZoom(direction) {
   if (!draft?.cropReady) return;
   const next = Math.round((draft.crop.zoom + direction * PHOTO_CROP.zoomStep) * 100) / 100;
   applyPhotoCropChange({ zoom: next });
+}
+
+function handlePhotoCropAspectChange(event) {
+  const draft = state.photoDraft;
+  if (!draft?.cropReady || !draft.source || state.photoDialogBusy) return;
+  const aspect = getCropAspect(event.currentTarget.value).id;
+  draft.crop = defaultCropState(aspect);
+  refreshPhotoCropUi();
 }
 
 function handlePhotoCropPointerDown(event) {
@@ -2401,12 +2446,15 @@ function handlePhotoCropPointerMove(event) {
   if (!drag || !draft?.cropReady || !viewport || drag.pointerId !== event.pointerId) return;
   event.preventDefault();
   const rect = viewport.getBoundingClientRect();
-  if (!rect.width) return;
-  const factor = PHOTO_CROP.outputWidth / rect.width;
+  if (!rect.width || !rect.height) return;
+  const frame = getCropFrame(draft.width, draft.height, draft.crop);
+  const factorX = frame.width / rect.width;
+  const factorY = frame.height / rect.height;
   const next = clampCropState(draft.width, draft.height, {
     zoom: draft.crop.zoom,
-    offsetX: drag.originX + (event.clientX - drag.startX) * factor,
-    offsetY: drag.originY + (event.clientY - drag.startY) * factor,
+    aspect: draft.crop.aspect,
+    offsetX: drag.originX + (event.clientX - drag.startX) * factorX,
+    offsetY: drag.originY + (event.clientY - drag.startY) * factorY,
   });
   if (next.offsetX === draft.crop.offsetX && next.offsetY === draft.crop.offsetY) return;
   draft.crop = next;
@@ -2471,7 +2519,7 @@ function openPhotoDialog(mode, photoId = null, { asCover = false } = {}) {
     height: 0,
     cropReady: false,
     cropError: false,
-    crop: defaultCropState(),
+    crop: defaultCropState(PHOTO_CROP.defaultAspect),
   };
   photoFileSequence += 1;
   $("#photo-form").reset();
@@ -2485,7 +2533,7 @@ function openPhotoDialog(mode, photoId = null, { asCover = false } = {}) {
   const deleteButton = $("#photo-delete");
   if (deleteButton) deleteButton.hidden = mode !== "edit";
   setPhotoError("");
-  refreshPhotoCropUi({ emptyMessage: mode === "edit" ? "Cargando la foto actual…" : "Elegí una foto para encuadrarla en 3:4." });
+  refreshPhotoCropUi({ emptyMessage: mode === "edit" ? "Cargando la foto actual…" : "Elegí una foto para encuadrarla." });
   const dialog = $("#photo-dialog");
   if (!dialog.open) dialog.showModal();
   lockScroll(true);
@@ -2532,7 +2580,7 @@ async function handlePhotoFileChange() {
   draft.height = loaded.height;
   draft.cropReady = true;
   draft.cropError = false;
-  draft.crop = defaultCropState();
+  draft.crop = defaultCropState(detectCropAspect(loaded.width, loaded.height));
   refreshPhotoCropUi();
   setPhotoError("");
 }
@@ -2565,7 +2613,7 @@ async function loadExistingPhotoIntoDraft(draft) {
     draft.height = loaded.height;
     draft.cropReady = true;
     draft.cropError = false;
-    draft.crop = defaultCropState();
+    draft.crop = defaultCropState(detectCropAspect(loaded.width, loaded.height));
     refreshPhotoCropUi();
   } catch {
     if (state.photoDraft !== draft) return;
@@ -2642,7 +2690,7 @@ async function handlePhotoSubmit(event) {
   const description = cleanText($("#photo-description").value, LIMITS.photoDescription);
 
   if (draft.mode === "add" && !draft.file) {
-    showPhotoError("Elegí una imagen JPEG, PNG, WebP o AVIF para encuadrarla en 3:4.");
+    showPhotoError("Elegí una imagen JPEG, PNG, WebP o AVIF para encuadrarla.");
     $("#photo-pick-button").focus();
     return;
   }
@@ -2652,7 +2700,7 @@ async function handlePhotoSubmit(event) {
         ? draft.cropError
           ? "No pudimos cargar la foto actual para editarla. Elegí una imagen nueva para continuar."
           : "Esperá a que termine de cargar la foto actual para encuadrarla."
-        : "Elegí una foto para encuadrarla en 3:4.";
+        : "Elegí una foto para encuadrarla.";
     showPhotoError(message);
     if (draft.mode === "add" || draft.cropError) $("#photo-pick-button").focus();
     return;
@@ -2691,7 +2739,8 @@ async function handlePhotoSubmit(event) {
       showPhotoError(describeImageError(prepared.code));
       return;
     }
-    if (prepared.width !== PHOTO_CROP.outputWidth || prepared.height !== PHOTO_CROP.outputHeight) {
+    const expectedFrame = getCropFrame(draft.width, draft.height, draft.crop);
+    if (prepared.width !== expectedFrame.width || prepared.height !== expectedFrame.height) {
       throw Object.assign(new Error("crop_dimensions"), { code: "crop" });
     }
 
@@ -2822,7 +2871,7 @@ async function handlePhotoSubmit(event) {
   } catch (error) {
     showPhotoError(
       error?.code === "crop"
-        ? "No pudimos generar el recorte vertical 3:4. Probá con otra imagen."
+        ? "No pudimos generar el recorte elegido. Probá con otra imagen."
         : photoErrorMessage(error),
     );
   } finally {
@@ -2948,6 +2997,7 @@ function bindPhotoDialog() {
   $("#photo-zoom-slider").addEventListener("input", (event) => {
     applyPhotoCropChange({ zoom: Number(event.currentTarget.value) / 100 });
   });
+  $("#photo-crop-aspect").addEventListener("change", handlePhotoCropAspectChange);
   $("#photo-crop-reset").addEventListener("click", resetPhotoCropTransform);
   $("#photo-category").addEventListener("change", handlePhotoCategoryChange);
   $("#photo-add-category").addEventListener("click", () => {

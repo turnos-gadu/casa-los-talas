@@ -3661,3 +3661,139 @@ textarea.review-form__input {
   width: 2.75rem;
   height: 2.75rem;
 }
+
+/* Hero móvil: foto horizontal a sangre y tarjeta sobre la mitad inferior */
+@media (max-width: 719.98px) {
+  .hero__spread {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+    padding-block: 0 clamp(1.75rem, 5vw, 2.5rem);
+  }
+
+  .hero__plate {
+    order: 1;
+    width: calc(100% + (var(--page-gutter) * 2));
+    max-width: none;
+    margin: 0 calc(var(--page-gutter) * -1);
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .hero__plate-media {
+    width: 100%;
+    height: clamp(calc(100vw * 0.625), 42vh, calc(100vw * 0.75));
+    height: clamp(calc(100vw * 0.625), 42svh, calc(100vw * 0.75));
+    max-height: none;
+    aspect-ratio: auto;
+    border-radius: 0;
+    background: var(--color-surface);
+    box-shadow: none;
+  }
+
+  .hero__image {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center 50%;
+  }
+
+  .hero__copy {
+    position: relative;
+    z-index: 2;
+    order: 2;
+    align-self: stretch;
+    max-width: none;
+    gap: 0.55rem;
+    margin: -5.5rem 0 0;
+    padding: clamp(1.2rem, 4.5vw, 1.55rem) clamp(1.1rem, 4.8vw, 1.5rem) clamp(1.25rem, 4.8vw, 1.6rem);
+    border-radius: var(--radius-md);
+    background: var(--color-bg);
+    box-shadow: var(--shadow-md);
+    animation: hero-rise var(--duration-slow) var(--ease-out) both;
+  }
+
+  .hero__zone {
+    margin-bottom: 0.1rem;
+    font-size: 0.68rem;
+  }
+
+  .hero__title {
+    max-width: none;
+    font-size: clamp(2.5rem, 1.3rem + 5.7vw, 3.5rem);
+    line-height: 0.98;
+    letter-spacing: -0.025em;
+    text-wrap: balance;
+  }
+
+  .hero__description {
+    max-width: none;
+    font-size: 1rem;
+    line-height: 1.55;
+  }
+
+  .hero__actions {
+    gap: 0.6rem;
+    margin-top: 0.2rem;
+  }
+
+  .hero__plate-caption {
+    display: none;
+  }
+}
+
+/* Galería y lightbox: sin relleno ni franjas; proporción real en el visor */
+.photo-card__media {
+  aspect-ratio: 3 / 4;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.photo-card__image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  aspect-ratio: auto;
+  object-fit: cover;
+}
+
+.lightbox__stage {
+  background: transparent;
+}
+
+.lightbox__image {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 64dvh;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  object-fit: contain;
+}
+
+/* Ajustes de la revisión visual móvil */
+@media (max-width: 539px) {
+  .fact {
+    padding: 0.75rem 0.65rem;
+  }
+
+  .fact__label {
+    font-size: 0.65rem;
+    letter-spacing: 0.05em;
+  }
+}
+
+@media (min-width: 720px) and (max-width: 899.98px) {
+  .hero__plate-caption-zone {
+    display: none;
+  }
+}
