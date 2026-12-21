@@ -542,27 +542,19 @@ function buildPanels() {
   const locationPanel = $("#panel-ubicacion");
   setChildren(
     locationPanel,
-    panelSection("Ubicación y mapa", "El iframe del mapa solo acepta URLs HTTPS de Google Maps. El enlace externo se abre en una pestaña nueva.", [
+    panelSection("Ubicación y mapa", "Pegá una sola cosa: el enlace de Google Maps, coordenadas o el código iframe. El sistema arma la vista embebida cuando es posible y el botón para abrir en Google Maps.", [
       fieldGrid([
         makeField({ label: "Título de ubicación", path: "location.title", maxlength: LIMITS.locationTitle, required: true, wide: true }),
         makeField({ label: "Introducción de ubicación", path: "location.intro", type: "textarea", rows: 3, maxlength: LIMITS.locationIntro, wide: true }),
         makeField({
-          label: "URL para incrustar el mapa",
-          path: "location.mapEmbedUrl",
-          type: "url",
-          maxlength: 2048,
+          label: "Ubicación en Google Maps",
+          path: "location.mapInput",
+          type: "textarea",
+          rows: 3,
+          maxlength: 8192,
           wide: true,
-          placeholder: "https://www.google.com/maps/embed?...",
-          hint: "En Google Maps: Compartir → Insertar un mapa → copiá solo el valor de src. Si lo dejás vacío se muestra un espacio reservado.",
-        }),
-        makeField({
-          label: "Enlace para abrir en Google Maps",
-          path: "location.mapLink",
-          type: "url",
-          maxlength: 2048,
-          wide: true,
-          placeholder: "https://www.google.com/maps/...",
-          hint: "Opcional. Solo se aceptan dominios oficiales de Google Maps por HTTPS.",
+          placeholder: "Pegá un enlace de Google Maps o el iframe completo…",
+          hint: "Acepta enlaces de google.com/maps, maps.google.com, maps.app.goo.gl, coordenadas (ej.: -31.4201, -64.1888), direcciones o el iframe completo. Solo dominios oficiales de Google Maps por HTTPS.",
         }),
       ]),
     ]),

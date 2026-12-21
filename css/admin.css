@@ -7,6 +7,7 @@
 }
 
 html {
+  scroll-padding-bottom: 7rem;
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
 }
@@ -872,7 +873,7 @@ select.field__control {
   width: min(100% - (clamp(1rem, 3vw, 3rem) * 2), var(--admin-max));
   flex: 1;
   margin-inline: auto;
-  padding-block: clamp(1.75rem, 3vw, 2.75rem) var(--space-8);
+  padding-block: clamp(1.75rem, 3vw, 2.75rem) calc(8rem + env(safe-area-inset-bottom));
   outline: none;
 }
 

@@ -586,7 +586,11 @@ function renderLocation(content) {
         "div",
         { class: "map-fallback" },
         el("span", { class: "map-fallback__icon" }, icon("pin", { size: 24 })),
-        el("p", { text: "El mapa se agrega desde el panel privado con un enlace de Google Maps." }),
+        el("p", {
+          text: link.hidden
+            ? "El mapa se agrega desde el panel privado con un enlace de Google Maps."
+            : "Abrí la ubicación exacta con el botón “Abrir en Google Maps”.",
+        }),
       ),
     );
   }

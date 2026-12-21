@@ -70,6 +70,10 @@ export const LIMITS = Object.freeze({
 
 const CONTROL_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
 const EMAIL_PHONE = /^[+()\d\s.\-]+$/;
+const MAP_EMBED_HOSTS = new Set(["www.google.com", "google.com", "maps.google.com"]);
+const MAP_LINK_HOSTS = new Set(["www.google.com", "google.com", "maps.google.com", "maps.app.goo.gl", "goo.gl"]);
+const MAP_INPUT_MAX = 8192;
+const MAP_QUERY_MAX = 300;
 
 export function cleanText(value, max = 500) {
   if (typeof value !== "string") return "";
@@ -119,17 +123,25 @@ export function toParagraphs(text) {
     .filter(Boolean);
 }
 
+function isHttpsGoogleMapUrl(url) {
+  return (
+    url.protocol === "https:" &&
+    !url.username &&
+    !url.password &&
+    !url.port &&
+    MAP_LINK_HOSTS.has(url.hostname.toLowerCase())
+  );
+}
+
 /** Devuelve la URL solo si es un mapa embebible de Google Maps por HTTPS. */
 export function isAllowedMapEmbed(value) {
   if (typeof value !== "string" || !value) return false;
   try {
     const url = new URL(value);
-    if (url.protocol !== "https:" || url.username || url.password) return false;
-    if (url.port) return false;
-    const host = url.hostname.toLowerCase();
-    if (!["www.google.com", "google.com", "maps.google.com"].includes(host)) return false;
-    if (url.pathname === "/maps/embed") return true;
-    return url.pathname === "/maps" && url.searchParams.get("output") === "embed";
+    if (!isHttpsGoogleMapUrl(url) || !MAP_EMBED_HOSTS.has(url.hostname.toLowerCase())) return false;
+    const path = url.pathname.replace(/\/+$/, "") || "/";
+    if (path === "/maps/embed") return true;
+    return path === "/maps" && url.searchParams.get("output") === "embed";
   } catch {
     return false;
   }
@@ -140,9 +152,10 @@ export function isAllowedMapLink(value) {
   if (typeof value !== "string" || !value) return false;
   try {
     const url = new URL(value);
-    if (url.protocol !== "https:" || url.username || url.password || url.port) return false;
+    if (!isHttpsGoogleMapUrl(url)) return false;
     const host = url.hostname.toLowerCase();
-    if (["www.google.com", "google.com", "maps.google.com"].includes(host)) {
+    if (host === "maps.google.com") return true;
+    if (["www.google.com", "google.com"].includes(host)) {
       return url.pathname === "/maps" || url.pathname.startsWith("/maps/");
     }
     if (host === "maps.app.goo.gl") return url.pathname.length > 1;
@@ -151,6 +164,176 @@ export function isAllowedMapLink(value) {
   } catch {
     return false;
   }
+}
+
+function decodeMapEntities(value) {
+  return String(value ?? "")
+    .replace(/&amp;/gi, "&")
+    .replace(/&#0*38;/g, "&")
+    .replace(/&#x0*26;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#0*34;/g, '"')
+    .replace(/&#x0*22;/gi, '"')
+    .replace(/&apos;|&#0*39;|&#x0*27;/gi, "'");
+}
+
+function extractIframeSrc(value) {
+  const tag = String(value).match(/<iframe\b[^>]*>/i);
+  if (!tag) return null;
+  const attr = tag[0].match(/\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i);
+  if (!attr) return "";
+  return decodeMapEntities(attr[1] ?? attr[2] ?? attr[3] ?? "").trim();
+}
+
+function parseCoordinatePair(value) {
+  const match = String(value ?? "").match(/^\s*([+-]?\d{1,2}(?:\.\d+)?)\s*[,;]\s*([+-]?\d{1,3}(?:\.\d+)?)\s*$/);
+  if (!match) return null;
+  const lat = Number(match[1]);
+  const lng = Number(match[2]);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
+  return { lat, lng, text: `${lat},${lng}` };
+}
+
+function safeMapQuery(value) {
+  const query = cleanLine(decodeMapEntities(String(value ?? "")), MAP_QUERY_MAX);
+  if (query.length < 2 || /[<>]/.test(query)) return "";
+  return query;
+}
+
+function embedUrlForQuery(query) {
+  return `https://www.google.com/maps?q=${encodeURIComponent(query)}&output=embed`;
+}
+
+function linkUrlForQuery(query) {
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+}
+
+/** Intenta construir una vista embebible a partir de coordenadas o una consulta del enlace. */
+function deriveMapEmbedFromLink(url) {
+  let href = url.href;
+  try {
+    href = decodeURIComponent(url.href);
+  } catch {
+    // Si hay un porcentaje mal formado, seguimos con la URL tal como la normalizó el navegador.
+  }
+  const coordinatePatterns = [
+    /@([+-]?\d{1,2}(?:\.\d+)?),([+-]?\d{1,3}(?:\.\d+)?)/,
+    /!3d([+-]?\d{1,2}(?:\.\d+)?)!4d([+-]?\d{1,3}(?:\.\d+)?)/,
+  ];
+  for (const pattern of coordinatePatterns) {
+    const match = href.match(pattern);
+    if (!match) continue;
+    const coordinate = parseCoordinatePair(`${match[1]},${match[2]}`);
+    if (coordinate) return embedUrlForQuery(coordinate.text);
+  }
+  for (const key of ["q", "query", "ll", "center", "destination"]) {
+    const value = url.searchParams.get(key);
+    if (!value) continue;
+    const coordinate = parseCoordinatePair(value);
+    if (coordinate) return embedUrlForQuery(coordinate.text);
+    const query = safeMapQuery(value);
+    if (query) return embedUrlForQuery(query);
+  }
+  for (const pattern of [/\/maps\/place\/([^/@?]+)/i, /\/maps\/search\/([^/@?]+)/i]) {
+    const match = href.match(pattern);
+    if (!match) continue;
+    const query = safeMapQuery(match[1].replace(/\+/g, " "));
+    if (query) return embedUrlForQuery(query);
+  }
+  return "";
+}
+
+/**
+ * Acepta el código iframe de Google Maps, una URL embed, un enlace estándar o corto,
+ * coordenadas o una consulta de dirección. Nunca devuelve HTML ni URLs fuera de la allowlist.
+ */
+export function parseGoogleMapsInput(input) {
+  const raw = cleanText(String(input ?? ""), MAP_INPUT_MAX).trim();
+  if (!raw) return { ok: true, embedUrl: "", link: "", input: "", kind: "empty" };
+
+  let candidate = raw;
+  let fromIframe = false;
+  if (/<iframe\b/i.test(raw)) {
+    const extracted = extractIframeSrc(raw);
+    if (!extracted) {
+      return {
+        ok: false,
+        message: "No encontramos un src válido dentro del iframe. Pegá el código completo de Google Maps o su enlace.",
+      };
+    }
+    candidate = extracted;
+    fromIframe = true;
+  }
+  candidate = decodeMapEntities(candidate).trim();
+
+  const looksLikeUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(candidate) || candidate.startsWith("//");
+  if (looksLikeUrl) {
+    if (candidate.startsWith("//")) {
+      return { ok: false, message: "El enlace de Google Maps debe comenzar con https://." };
+    }
+    let url;
+    try {
+      url = new URL(candidate);
+    } catch {
+      return { ok: false, message: "No pudimos leer ese enlace. Revisá que sea una URL completa de Google Maps." };
+    }
+    if (url.protocol !== "https:" || url.username || url.password || url.port) {
+      return { ok: false, message: "Solo aceptamos enlaces HTTPS de Google Maps, sin usuario ni puerto." };
+    }
+    const host = url.hostname.toLowerCase();
+    if (!MAP_LINK_HOSTS.has(host)) {
+      return {
+        ok: false,
+        message: "Ese enlace no es de un dominio oficial de Google Maps. Pegá una URL de google.com/maps, maps.google.com o maps.app.goo.gl.",
+      };
+    }
+    if (isAllowedMapEmbed(url.href)) {
+      return { ok: true, embedUrl: url.href, link: url.href, input: url.href, kind: "embed" };
+    }
+    if (isAllowedMapLink(url.href)) {
+      const embedUrl = deriveMapEmbedFromLink(url);
+      return { ok: true, embedUrl, link: url.href, input: url.href, kind: embedUrl ? "link-embed" : "link" };
+    }
+    return {
+      ok: false,
+      message: "Ese enlace de Google no corresponde a Google Maps. Pegá una URL de google.com/maps o maps.app.goo.gl.",
+    };
+  }
+
+  if (/^[a-z][a-z0-9+.-]*:/i.test(candidate)) {
+    return { ok: false, message: "Ese formato no es un enlace válido. Usá una URL HTTPS de Google Maps, coordenadas o una dirección." };
+  }
+  if (fromIframe) {
+    return { ok: false, message: "El src del iframe debe ser una URL HTTPS oficial de Google Maps." };
+  }
+  if (/[<>]/.test(candidate)) {
+    return { ok: false, message: "No pudimos interpretar ese código. Pegá un enlace de Google Maps o el iframe completo." };
+  }
+
+  const coordinate = parseCoordinatePair(candidate);
+  if (coordinate) {
+    return {
+      ok: true,
+      embedUrl: embedUrlForQuery(coordinate.text),
+      link: linkUrlForQuery(coordinate.text),
+      input: coordinate.text,
+      kind: "coordinates",
+    };
+  }
+  if (/^\s*[+-]?\d{1,3}(?:\.\d+)?\s*[,;]\s*[+-]?\d{1,3}(?:\.\d+)?\s*$/.test(candidate)) {
+    return {
+      ok: false,
+      message: "Las coordenadas deben tener la latitud entre -90 y 90 y la longitud entre -180 y 180.",
+    };
+  }
+  const query = safeMapQuery(candidate);
+  if (query) {
+    return { ok: true, embedUrl: embedUrlForQuery(query), link: linkUrlForQuery(query), input: query, kind: "query" };
+  }
+  return {
+    ok: false,
+    message: "No pudimos interpretar esa ubicación. Pegá un enlace de Google Maps, coordenadas o una dirección.",
+  };
 }
 
 export function normalizeWhatsApp(value) {
@@ -253,8 +436,10 @@ function coerceContent(raw, { forPublic = false } = {}) {
   const location = r.location && typeof r.location === "object" ? r.location : {};
   const contact = r.contact && typeof r.contact === "object" ? r.contact : {};
 
-  const rawMapEmbed = cleanLine(location.mapEmbedUrl, 2048);
-  const rawMapLink = cleanLine(location.mapLink, 2048);
+  const hasMapInput = Object.prototype.hasOwnProperty.call(location, "mapInput");
+  const rawMapInput = cleanText(location.mapInput, MAP_INPUT_MAX);
+  const rawMapEmbed = cleanLine(location.mapEmbedUrl, MAP_INPUT_MAX);
+  const rawMapLink = cleanLine(location.mapLink, MAP_INPUT_MAX);
 
   const coerceEquipmentList = (items, kind) =>
     listOfObjects(items)
@@ -324,6 +509,7 @@ function coerceContent(raw, { forPublic = false } = {}) {
       intro: cleanText(location.intro, LIMITS.locationIntro),
       mapEmbedUrl: !rawMapEmbed || !forPublic ? rawMapEmbed : isAllowedMapEmbed(rawMapEmbed) ? rawMapEmbed : "",
       mapLink: !rawMapLink || !forPublic ? rawMapLink : isAllowedMapLink(rawMapLink) ? rawMapLink : "",
+      ...(forPublic ? {} : { mapInput: hasMapInput ? rawMapInput : rawMapEmbed || rawMapLink }),
       nearby: listOfObjects(location.nearby)
         .slice(0, LIMITS.maxListItems)
         .map((item, index) => ({
@@ -354,7 +540,14 @@ export function contentForAdmin(raw) {
 
 /** Limpia longitudes y espacios antes de enviar el documento a guardar. */
 export function prepareContentForSave(raw) {
-  return coerceContent(raw, { forPublic: false });
+  const content = coerceContent(raw, { forPublic: false });
+  const parsed = parseGoogleMapsInput(content.location.mapInput);
+  if (parsed.ok) {
+    content.location.mapEmbedUrl = parsed.embedUrl;
+    content.location.mapLink = parsed.link;
+    content.location.mapInput = parsed.input;
+  }
+  return content;
 }
 
 export function validateContent(content) {
@@ -446,10 +639,15 @@ export function validateContent(content) {
 
   requiredLine(c.location?.title, "location.title", "Título de ubicación", LIMITS.locationTitle);
   optionalText(c.location?.intro, "location.intro", "Introducción de ubicación", LIMITS.locationIntro);
-  const embed = text(c.location?.mapEmbedUrl);
-  if (embed && !isAllowedMapEmbed(embed)) add("location.mapEmbedUrl", "Mapa: pegá una URL de Google Maps del tipo https://www.google.com/maps/embed?...");
-  const mapLink = text(c.location?.mapLink);
-  if (mapLink && !isAllowedMapLink(mapLink)) add("location.mapLink", "Enlace de mapa: usá una URL oficial https://google.com/maps/…");
+  if (Object.prototype.hasOwnProperty.call(c.location ?? {}, "mapInput")) {
+    const parsed = parseGoogleMapsInput(c.location?.mapInput ?? "");
+    if (!parsed.ok) add("location.mapInput", parsed.message);
+  } else {
+    const embed = text(c.location?.mapEmbedUrl);
+    if (embed && !isAllowedMapEmbed(embed)) add("location.mapEmbedUrl", "Mapa: pegá una URL de Google Maps del tipo https://www.google.com/maps/embed?...");
+    const mapLink = text(c.location?.mapLink);
+    if (mapLink && !isAllowedMapLink(mapLink)) add("location.mapLink", "Enlace de mapa: usá una URL oficial https://google.com/maps/…");
+  }
   const nearby = c.location?.nearby;
   if (listError(nearby, "location.nearby", "Puntos de cercanía")) {
     nearby.forEach((item, index) => {
