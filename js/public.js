@@ -216,6 +216,8 @@ function setBrand(content) {
   const tagline = content.brand.tagline || "Alquiler temporario";
   for (const node of $$("[data-brand-name]")) node.textContent = name;
   for (const node of $$("[data-brand-tagline]")) node.textContent = tagline;
+  const initial = Array.from(name.trim())[0]?.toLocaleUpperCase("es-AR") || "C";
+  for (const node of $$("[data-brand-initial]")) node.textContent = initial;
   document.title = content.brand.tagline ? `${name} · ${tagline}` : name;
   const description = content.hero.description || content.about.body || "";
   const meta = $('meta[name="description"]');
@@ -363,10 +365,7 @@ function handleFactDetailClick(event) {
   if (!button) return;
   const index = Number(button.dataset.factIndex);
   if (!Number.isInteger(index)) return;
-  if (activeFactIndex === index) {
-    closeFactDetail();
-    return;
-  }
+  if (activeFactIndex === index) return;
   openFactDetail(index, button);
 }
 
@@ -424,6 +423,8 @@ function renderFacts(content) {
   );
   ensureFactDetail();
   $("#facts-band").hidden = false;
+  const firstButton = $("#facts .fact__button");
+  if (firstButton) openFactDetail(0, firstButton);
 }
 
 function syncHeroCover() {
@@ -790,16 +791,114 @@ function renderEquipment(content) {
   }
 }
 
+const DISTANCE_FORMATTER = new Intl.NumberFormat("es-AR", { maximumFractionDigits: 1 });
+
+function makeCoordinatePair(latValue, lngValue) {
+  const lat = Number(latValue);
+  const lng = Number(lngValue);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
+  return { lat, lng };
+}
+
+function parseCoordinatePair(value) {
+  if (typeof value !== "string") return null;
+  const match = /^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/.exec(value);
+  return match ? makeCoordinatePair(match[1], match[2]) : null;
+}
+
+function extractMapCoordinates(value) {
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  if (!text) return null;
+  const direct = parseCoordinatePair(text);
+  if (direct) return direct;
+  let url;
+  try {
+    url = new URL(text);
+  } catch {
+    return null;
+  }
+  for (const key of ["destination", "q", "query", "ll", "center"]) {
+    const pair = parseCoordinatePair(url.searchParams.get(key) || "");
+    if (pair) return pair;
+  }
+  let decoded = text;
+  try {
+    decoded = decodeURIComponent(text);
+  } catch {
+    // El texto original sigue sirviendo para buscar coordenadas en la URL.
+  }
+  const place = /!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/.exec(decoded);
+  if (place) return makeCoordinatePair(place[1], place[2]);
+  const at = /@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/.exec(decoded);
+  return at ? makeCoordinatePair(at[1], at[2]) : null;
+}
+
+function straightLineMeters(origin, destination) {
+  const radians = (degrees) => (degrees * Math.PI) / 180;
+  const dLat = radians(destination.lat - origin.lat);
+  const dLng = radians(destination.lng - origin.lng);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(radians(origin.lat)) * Math.cos(radians(destination.lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * 6371008.8 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function formatStraightLineDistance(meters) {
+  if (!Number.isFinite(meters) || meters < 0) return "";
+  if (meters < 1000) return `≈ ${Math.max(10, Math.round(meters / 10) * 10)} m`;
+  return `≈ ${DISTANCE_FORMATTER.format(meters / 1000)} km`;
+}
+
+function houseMapCoordinates(location) {
+  return (
+    extractMapCoordinates(location.routeOrigin) ||
+    extractMapCoordinates(location.mapEmbedUrl) ||
+    extractMapCoordinates(location.mapLink)
+  );
+}
+
+function googleDirectionsUrl(origin, destination) {
+  const originValue = `${origin.lat},${origin.lng}`;
+  const destinationValue = `${destination.lat},${destination.lng}`;
+  return `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(originValue)}&destination=${encodeURIComponent(destinationValue)}`;
+}
+
+function houseOriginRouteUrl(routeUrl, origin) {
+  if (!routeUrl || !origin) return routeUrl;
+  try {
+    const url = new URL(routeUrl);
+    if ((url.hostname === "www.google.com" || url.hostname === "google.com") && url.pathname.startsWith("/maps/dir")) {
+      url.searchParams.set("origin", `${origin.lat},${origin.lng}`);
+      return url.href;
+    }
+  } catch {
+    // Si el enlace no se puede interpretar, se conserva exactamente como está.
+  }
+  return routeUrl;
+}
+
 function renderLocation(content) {
   $("#location-title").textContent = content.location.title;
   const intro = $("#location-intro");
   intro.textContent = content.location.intro;
   intro.hidden = !content.location.intro;
 
+  const houseOrigin = houseMapCoordinates(content.location);
+  let hasEstimatedDistance = false;
+  let hasRouteReference = false;
   setChildren(
     $("#nearby-list"),
     ...content.location.nearby.map((place) => {
-      const routeUrl = place.routeUrl && isAllowedMapLink(place.routeUrl) ? place.routeUrl : "";
+      const sourceRouteUrl = place.routeUrl && isAllowedMapLink(place.routeUrl) ? place.routeUrl : "";
+      const destination = extractMapCoordinates(sourceRouteUrl);
+      const distanceMeters = houseOrigin && destination ? straightLineMeters(houseOrigin, destination) : null;
+      const routeUrl =
+        houseOrigin && destination
+          ? googleDirectionsUrl(houseOrigin, destination)
+          : houseOriginRouteUrl(sourceRouteUrl, houseOrigin);
+      if (distanceMeters !== null) hasEstimatedDistance = true;
+      if (routeUrl) hasRouteReference = true;
       return el(
         "li",
         { class: "nearby__item" },
@@ -809,6 +908,12 @@ function renderLocation(content) {
           { class: "nearby__content" },
           el("span", { class: "nearby__name", text: place.name }),
           place.detail ? el("span", { class: "nearby__detail", text: place.detail }) : null,
+          distanceMeters !== null
+            ? el("span", {
+                class: "nearby__distance",
+                text: `${formatStraightLineDistance(distanceMeters)} en línea recta desde la casa`,
+              })
+            : null,
           routeUrl
             ? el(
                 "a",
@@ -818,7 +923,7 @@ function renderLocation(content) {
                   target: "_blank",
                   rel: "noopener noreferrer",
                 },
-                "Abrir ruta en Maps",
+                houseOrigin && destination ? "Abrir ruta en Maps" : "Abrir ubicación en Maps",
                 icon("external", { size: 15 }),
               )
             : null,
@@ -826,6 +931,15 @@ function renderLocation(content) {
       );
     }),
   );
+
+  const nearbyNote = $("#nearby-note");
+  if (nearbyNote) {
+    const hasTimeReference = content.location.nearby.some((place) => place.detail);
+    nearbyNote.hidden = !hasEstimatedDistance && !hasRouteReference && !hasTimeReference;
+    nearbyNote.textContent = hasEstimatedDistance
+      ? "Las distancias son estimadas en línea recta desde la casa; los tiempos son referencias orientativas. El recorrido y el tiempo exacto los calcula Google Maps."
+      : "Los tiempos son referencias orientativas. La distancia exacta y el recorrido los calcula Google Maps.";
+  }
 
   const link = $("#map-link");
   if (content.location.mapLink && isAllowedMapLink(content.location.mapLink)) {
@@ -1608,7 +1722,6 @@ function renderPage(model) {
   renderLocation(model.content);
   prepareReviewsSection(model.content);
   renderContact(model.content);
-  $("#footer-year").textContent = String(new Date().getFullYear());
 }
 
 /* ---------- Visor de fotos ---------- */

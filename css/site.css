@@ -1219,6 +1219,24 @@ a {
   line-height: 1.55;
 }
 
+.nearby__distance {
+  display: block;
+  margin-top: 0.15rem;
+  color: var(--color-accent);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-bold);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+}
+
+.nearby__note {
+  max-width: 52ch;
+  margin: 0.85rem 0 0;
+  color: var(--color-text-soft);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+}
+
 .map-embed {
   position: relative;
   min-height: 24rem;
@@ -1366,56 +1384,9 @@ a {
 /* Pie */
 
 .site-footer {
-  padding-block: var(--space-7) calc(var(--space-8) + 2rem + env(safe-area-inset-bottom, 0px));
+  padding-block: clamp(1.1rem, 2.4vw, 1.6rem) calc(clamp(1.1rem, 2.4vw, 1.6rem) + env(safe-area-inset-bottom, 0px));
   border-top: 1px solid var(--color-line-dark);
   background: var(--color-forest);
-  color: var(--color-on-dark);
-}
-
-.footer__top {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-5);
-  padding-bottom: var(--space-6);
-  border-bottom: 1px solid var(--color-line-dark);
-}
-
-.footer__brand {
-  font-family: var(--font-display);
-  font-size: clamp(2rem, 1.55rem + 1.2vw, 2.8rem);
-  font-weight: var(--weight-display);
-  letter-spacing: -0.02em;
-  line-height: 1;
-}
-
-.footer__tagline {
-  margin-top: 0.55rem;
-  color: var(--color-on-dark-soft);
-  font-size: var(--text-xs);
-  font-weight: var(--weight-bold);
-  letter-spacing: var(--tracking-label);
-  text-transform: uppercase;
-}
-
-.footer__nav {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.35rem var(--space-5);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
-}
-
-.footer__nav a,
-.footer__bottom a {
-  display: inline-flex;
-  min-height: 2.75rem;
-  align-items: center;
-  gap: 0.35rem;
-  color: var(--color-on-dark-soft);
-}
-
-.footer__nav a:hover,
-.footer__bottom a:hover {
   color: var(--color-on-dark);
 }
 
@@ -1423,11 +1394,48 @@ a {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: var(--space-2);
-  padding-top: var(--space-4);
+  gap: 0.55rem;
   color: var(--color-on-dark-soft);
   font-size: var(--text-xs);
   line-height: 1.65;
+}
+
+.footer__signature {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  margin: 0;
+}
+
+.footer__mark {
+  display: inline-flex;
+  width: 1.65rem;
+  height: 1.65rem;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--color-line-dark);
+  border-radius: 50%;
+  color: var(--color-on-dark);
+  font-family: var(--font-display);
+  font-size: 0.95rem;
+  font-weight: var(--weight-display);
+  line-height: 1;
+}
+
+.footer__name {
+  color: var(--color-on-dark);
+  font-family: var(--font-display);
+  font-size: 1.1rem;
+  font-weight: var(--weight-display);
+  letter-spacing: -0.01em;
+  line-height: 1.15;
+}
+
+.footer__credit {
+  margin: 0;
+  color: var(--color-on-dark-soft);
+  line-height: 1.5;
+  white-space: normal;
 }
 
 /* WhatsApp flotante */
@@ -1920,12 +1928,6 @@ dialog {
   .equipment__lists {
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
     gap: var(--space-6);
-  }
-
-  .footer__top {
-    flex-direction: row;
-    align-items: flex-end;
-    justify-content: space-between;
   }
 
   .footer__bottom {
@@ -3837,26 +3839,12 @@ html {
   box-shadow: none;
 }
 
-.footer__credit {
-  display: inline-block;
-  margin-left: 0.15rem;
-  white-space: nowrap;
-}
-
 .footer__credit a {
   display: inline;
   min-height: 0;
   color: var(--color-on-dark);
   text-decoration: underline;
   text-underline-offset: 0.18em;
-}
-
-@media (max-width: 719.98px) {
-  .footer__credit {
-    display: block;
-    margin: 0.2rem 0 0;
-    white-space: normal;
-  }
 }
 
 .lightbox__stage {
@@ -4042,6 +4030,13 @@ html {
 /* Fichas de la casa: botones compactos con micro-etiqueta y detalle desplegable */
 .site-main {
   --space-section: clamp(3rem, 1.5rem + 4vw, 5rem);
+  --section-alt: var(--color-bg);
+}
+
+@supports (background: color-mix(in srgb, white 50%, black)) {
+  .site-main {
+    --section-alt: color-mix(in srgb, var(--color-bg) 58%, var(--color-surface));
+  }
 }
 
 @media (max-width: 719.98px) {
@@ -4197,5 +4192,17 @@ html {
 
   .fact-detail {
     animation: none;
+  }
+}
+
+/* Alternancia tonal sutil y menos aire antes de los títulos en móvil */
+.gallery,
+.location {
+  background: var(--section-alt);
+}
+
+@media (max-width: 719.98px) {
+  .site-main > .section:not(.contact) {
+    padding-top: clamp(1.75rem, 1.15rem + 2.5vw, 2.25rem);
   }
 }
