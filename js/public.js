@@ -228,8 +228,70 @@ function setBrand(content) {
   if (loaderBrand) loaderBrand.textContent = name;
 }
 
+const FACT_LOCAL_ICON_PATHS = Object.freeze({
+  pool: [
+    "M7 3v15M11 3v15M7 7h4M7 12h4",
+    "M3 19c1.5 0 1.5-1.2 3-1.2s1.5 1.2 3 1.2 1.5-1.2 3-1.2 1.5 1.2 3 1.2 1.5-1.2 3-1.2 1.5 1.2 3 1.2",
+  ],
+  grill: [
+    "M4 9h16v5H4z",
+    "M8 9v5M12 9v5M16 9v5",
+    "M6 14l-1 6M18 14l1 6",
+    "M8 5c1-1 .8-2.2 0-3M12 5c1-1 .8-2.2 0-3M16 5c1-1 .8-2.2 0-3",
+  ],
+  wifi: [
+    "M3.5 8.8a13.5 13.5 0 0 1 17 0",
+    "M6.7 12.2a8.7 8.7 0 0 1 10.6 0",
+    "M9.8 15.5a4 4 0 0 1 4.4 0",
+    "M12 19h.01",
+  ],
+  kitchen: [
+    "M6 3h12v18H6z",
+    "M6 10h12",
+    "M9 6v1.5M9 13v2.5",
+  ],
+  tv: [
+    "M4 5h16v12H4z",
+    "M10 8.5l4.5 2.5-4.5 2.5z",
+    "M8 21h8",
+  ],
+  heating: [
+    "M12 3c1.2 3 4.8 4.7 4.8 8.7a4.8 4.8 0 0 1-9.6 0c0-1.9.8-3.2 1.8-4.4.4 1.4.9 2.4 1.8 3.1 0-2.6.3-4.7 1.2-7.4Z",
+    "M12 20.5a2.3 2.3 0 0 1-2.3-2.3c0-1.4 1.1-2.2 2.3-3.6 1.2 1.4 2.3 2.2 2.3 3.6a2.3 2.3 0 0 1-2.3 2.3Z",
+  ],
+  garden: [
+    "M12 21v-8",
+    "M12 13c0-4 2.8-6.5 7-6.5 0 3.9-2.5 6.5-7 6.5Z",
+    "M12 17c0-3.1-2.2-5.3-6.2-5.3 0 3.2 2.1 5.3 6.2 5.3Z",
+    "M5 21h14",
+  ],
+  playground: [
+    "M4 12h7v8H4z",
+    "M11 8h8v12h-8z",
+    "M15 4h5v5h-5z",
+  ],
+  pets: [
+    "M5.6 14.4a1.6 1.6 0 1 0 0-3.2 1.6 1.6 0 0 0 0 3.2Z",
+    "M8.6 10.4a1.8 1.8 0 1 0 0-3.6 1.8 1.8 0 0 0 0 3.6Z",
+    "M15.4 10.4a1.8 1.8 0 1 0 0-3.6 1.8 1.8 0 0 0 0 3.6Z",
+    "M18.4 14.4a1.6 1.6 0 1 0 0-3.2 1.6 1.6 0 0 0 0 3.2Z",
+    "M8 20.3c-1.9-.5-2.4-2.5-1.3-4 1.2-1.6 3.1-2.8 5.3-2.8s4.1 1.2 5.3 2.8c1.1 1.5.6 3.5-1.3 4-1.3.3-2.6.5-4 .5s-2.7-.2-4-.5Z",
+  ],
+  river: [
+    "M3 7c1.5 0 1.5-1.2 3-1.2S7.5 7 9 7s1.5-1.2 3-1.2S13.5 7 15 7s1.5-1.2 3-1.2S19.5 7 21 7",
+    "M3 12c1.5 0 1.5-1.2 3-1.2S7.5 12 9 12s1.5-1.2 3-1.2 1.5 1.2 3 1.2 1.5-1.2 3-1.2 1.5 1.2 3 1.2",
+    "M3 17c1.5 0 1.5-1.2 3-1.2S7.5 17 9 17s1.5-1.2 3-1.2 1.5 1.2 3 1.2 1.5-1.2 3-1.2 1.5 1.2 3 1.2",
+  ],
+  linens: [
+    "M4.5 9h15v5h-15z",
+    "M4.5 14h15v5h-15z",
+    "M8 9v5M8 14v5",
+  ],
+});
+
 function createFactIcon(name) {
-  if (name !== "pool") return icon(name, { size: 22 });
+  const paths = FACT_LOCAL_ICON_PATHS[name];
+  if (!paths) return icon(name, { size: 22 });
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("width", "22");
@@ -242,10 +304,7 @@ function createFactIcon(name) {
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("focusable", "false");
   svg.classList.add("icon");
-  for (const d of [
-    "M7 3v15M11 3v15M7 7h4M7 12h4",
-    "M3 19c1.5 0 1.5-1.2 3-1.2s1.5 1.2 3 1.2 1.5-1.2 3-1.2 1.5 1.2 3 1.2 1.5-1.2 3-1.2 1.5 1.2 3 1.2",
-  ]) {
+  for (const d of paths) {
     const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
     path.setAttribute("d", d);
     svg.append(path);

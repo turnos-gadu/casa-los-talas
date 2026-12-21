@@ -614,7 +614,9 @@ function renderRepeater(key) {
       const path = `${config.path}.${index}`;
       const label = config.label(index);
       const draft = key === "nearby" && isNearbyDraft(item);
-      const title = draft ? `${label} · ${NEARBY_DRAFT_PREFIX}` : label;
+      const itemLabel = key === "facts" && typeof item?.label === "string" ? item.label.trim() : "";
+      const rowLabel = itemLabel ? `${label} · ${itemLabel}` : label;
+      const title = draft ? `${rowLabel} · ${NEARBY_DRAFT_PREFIX}` : rowLabel;
       const head = el(
         "div",
         { class: "repeater__item-head" },
@@ -641,10 +643,34 @@ function renderAllRepeaters() {
   for (const key of Object.keys(REPEATERS)) renderRepeater(key);
 }
 
+function applySelectValue(control, value) {
+  const expected = value == null ? "" : String(value);
+  for (const option of [...control.options]) {
+    if (option.dataset.modelFallback === "true") option.remove();
+  }
+  let matched = false;
+  for (const option of control.options) {
+    const selected = option.value === expected;
+    option.selected = selected;
+    if (selected) matched = true;
+  }
+  if (!matched) {
+    const fallback = el("option", {
+      value: expected,
+      text: expected ? `Opción guardada no disponible (${expected})` : "Elegí una opción",
+      disabled: true,
+      dataset: { modelFallback: "true" },
+    });
+    fallback.selected = true;
+    control.append(fallback);
+  }
+}
+
 function hydrateModelFields() {
   for (const control of $$("#content-form [data-model]")) {
     const value = getAt(state.content, control.dataset.model);
     if (control.type === "checkbox") control.checked = Boolean(value);
+    else if (control.tagName === "SELECT") applySelectValue(control, value);
     else control.value = value == null ? "" : String(value);
     control.removeAttribute("aria-invalid");
   }

@@ -37,6 +37,16 @@ export const FACT_ICON_OPTIONS = Object.freeze([
   { id: "sun", label: "Sol / exterior" },
   { id: "check", label: "Incluido" },
   { id: "info", label: "Información" },
+  { id: "grill", label: "Asador / Parrilla" },
+  { id: "wifi", label: "Wi-Fi" },
+  { id: "kitchen", label: "Cocina / Heladera" },
+  { id: "tv", label: "TV / Streaming" },
+  { id: "heating", label: "Calefacción / Hogar" },
+  { id: "garden", label: "Parque / Jardín" },
+  { id: "playground", label: "Juegos / Niños" },
+  { id: "pets", label: "Mascotas" },
+  { id: "river", label: "Río / Playa / Cercanía natural" },
+  { id: "linens", label: "Ropa blanca / Sábanas" },
 ]);
 export const FACT_ICON_IDS = Object.freeze(FACT_ICON_OPTIONS.map((option) => option.id));
 

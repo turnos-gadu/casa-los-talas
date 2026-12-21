@@ -4089,7 +4089,7 @@ html {
 
 .factsheet .fact__button {
   display: flex;
-  width: clamp(2.65rem, 11.2vw, 3.25rem);
+  width: clamp(2.65rem, 12.1vw, 3.25rem);
   min-height: 3.05rem;
   flex-direction: column;
   align-items: center;
