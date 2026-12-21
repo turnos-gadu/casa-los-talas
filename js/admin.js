@@ -421,7 +421,15 @@ const REPEATERS = {
     create: () => ({ id: newId("nearby"), name: "", detail: "" }),
     fields: (path) => [
       makeField({ label: "Nombre", path: `${path}.name`, placeholder: "Ej.: Río / balneario", maxlength: LIMITS.nearbyName, required: true }),
-      makeField({ label: "Referencia", path: `${path}.detail`, type: "textarea", rows: 2, placeholder: "Ej.: Referencia a verificar (sin distancia confirmada).", maxlength: LIMITS.nearbyDetail }),
+        makeField({ label: "Referencia", path: `${path}.detail`, type: "textarea", rows: 2, placeholder: "Ej.: Referencia a verificar (sin distancia confirmada).", maxlength: LIMITS.nearbyDetail }),
+        makeField({
+          label: "Enlace de ruta o destino (opcional)",
+          path: `${path}.routeUrl`,
+          maxlength: LIMITS.routeUrl,
+          wide: true,
+          placeholder: "https://maps.app.goo.gl/... o solo el nombre/la dirección del lugar",
+          hint: "Acepta URLs HTTPS oficiales de Google Maps (maps, dir o enlaces cortos). Si escribís solo un destino y cargaste el origen de la casa, armamos https://www.google.com/maps/dir/ automáticamente.",
+        }),
     ],
   },
   videos: {
@@ -728,6 +736,14 @@ function buildPanels() {
           wide: true,
           placeholder: "Pegá un enlace de Google Maps o el iframe completo…",
           hint: "Acepta enlaces de google.com/maps, maps.google.com, maps.app.goo.gl, coordenadas (ej.: -31.4201, -64.1888), direcciones o el iframe completo. Solo dominios oficiales de Google Maps por HTTPS.",
+        }),
+        makeField({
+          label: "Origen de la casa para rutas (opcional)",
+          path: "location.routeOrigin",
+          maxlength: LIMITS.routeOrigin,
+          wide: true,
+          placeholder: "Ej.: Av. Siempre Viva 123, Córdoba",
+          hint: "Dirección, barrio o coordenadas desde donde salen las rutas de los puntos de cercanía. Si lo cargás, podés escribir solo el destino en cada punto y armamos el enlace dir. No uses un enlace corto como origen.",
         }),
       ]),
       el(

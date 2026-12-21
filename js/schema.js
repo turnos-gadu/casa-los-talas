@@ -51,6 +51,9 @@ export const LIMITS = Object.freeze({
   galleryIntro: 500,
   videoTitle: 100,
   videoLink: 2048,
+  routeOrigin: 300,
+  routeDestination: 300,
+  routeUrl: 2048,
   availabilityNote: 120,
   maxPriceRows: 8,
   maxAvailabilityRanges: 80,
@@ -119,6 +122,51 @@ export const REVIEW_LIMITS = Object.freeze({
 /** Filas orientativas para verificar: nunca incluyen distancias ni comercios confirmados. */
 export function nearbyDraftSuggestions() {
   return NEARBY_DRAFT_NAMES.map((name) => ({ name, detail: NEARBY_DRAFT_DETAIL }));
+}
+
+function safeRouteOrigin(origin) {
+  const text = cleanLine(origin, LIMITS.routeOrigin + 1);
+  if (!text || text.length < 2 || text.length > LIMITS.routeOrigin) return "";
+  if (/[<>]/.test(text) || /^[a-z][a-z0-9+.-]*:/i.test(text) || text.startsWith("//")) return "";
+  return text;
+}
+
+/**
+ * Acepta una URL oficial de Google Maps o un destino simple que se convierte
+ * en enlace dir desde el origen de la casa. Nunca inventa origen ni coordenadas.
+ */
+export function resolveNearbyRouteUrl(value, origin = "") {
+  const raw = cleanLine(value, LIMITS.routeUrl + 1);
+  if (!raw) return { ok: true, url: "" };
+  if (raw.length > LIMITS.routeUrl) return { ok: false, message: "El enlace de ruta es demasiado largo." };
+  if (isAllowedMapLink(raw)) return { ok: true, url: raw };
+  if (/^[a-z][a-z0-9+.-]*:/i.test(raw) || raw.startsWith("//") || /[<>]/.test(raw)) {
+    return {
+      ok: false,
+      message: "Usá un enlace HTTPS oficial de Google Maps (google.com/maps o maps.app.goo.gl) o escribí solo el destino.",
+    };
+  }
+  const destination = cleanLine(raw, LIMITS.routeDestination + 1);
+  if (destination.length < 2 || destination.length > LIMITS.routeDestination) {
+    return { ok: false, message: "El destino debe tener entre 2 y 300 caracteres." };
+  }
+  if (!safeRouteOrigin(origin)) {
+    const originText = cleanLine(origin, LIMITS.routeOrigin + 1);
+    if (originText) {
+      return {
+        ok: false,
+        message: "El origen de la casa no es válido: usá una dirección o coordenadas, sin URL, HTML ni esquemas.",
+      };
+    }
+    return {
+      ok: false,
+      message: "Para armar la ruta desde la casa, cargá primero el origen de rutas en Ubicación y mapa o pegá un enlace completo de Google Maps.",
+    };
+  }
+  return {
+    ok: true,
+    url: `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(cleanLine(origin, LIMITS.routeOrigin))}&destination=${encodeURIComponent(destination)}`,
+  };
 }
 
 /** Extrae un ID de 11 caracteres sólo de hosts oficiales de YouTube por HTTPS. */
@@ -748,6 +796,7 @@ function coerceContent(raw, { forPublic = false } = {}) {
     location: {
       title: cleanLine(location.title, LIMITS.locationTitle),
       intro: cleanText(location.intro, LIMITS.locationIntro),
+      routeOrigin: cleanLine(location.routeOrigin, LIMITS.routeOrigin),
       mapEmbedUrl: !rawMapEmbed || !forPublic ? rawMapEmbed : isAllowedMapEmbed(rawMapEmbed) ? rawMapEmbed : "",
       mapLink: !rawMapLink || !forPublic ? rawMapLink : isAllowedMapLink(rawMapLink) ? rawMapLink : "",
       ...(forPublic ? {} : { mapInput: hasMapInput ? rawMapInput : rawMapEmbed || rawMapLink }),
@@ -757,6 +806,11 @@ function coerceContent(raw, { forPublic = false } = {}) {
           id: cleanLine(item.id, 80) || `nearby-${index + 1}`,
           name: cleanLine(item.name, LIMITS.nearbyName),
           detail: cleanLine(item.detail, LIMITS.nearbyDetail),
+          routeUrl: forPublic
+            ? isAllowedMapLink(cleanLine(item.routeUrl, LIMITS.routeUrl))
+              ? cleanLine(item.routeUrl, LIMITS.routeUrl)
+              : ""
+            : cleanLine(item.routeUrl, LIMITS.routeUrl),
         })),
     },
     contact: {
@@ -788,6 +842,10 @@ export function prepareContentForSave(raw) {
     content.location.mapLink = parsed.link;
     content.location.mapInput = parsed.input;
   }
+  content.location.nearby = content.location.nearby.map((item) => {
+    const route = resolveNearbyRouteUrl(item.routeUrl, content.location.routeOrigin);
+    return route.ok && route.url !== item.routeUrl ? { ...item, routeUrl: route.url } : item;
+  });
   return content;
 }
 
@@ -966,6 +1024,10 @@ export function validateContent(content) {
 
   requiredLine(c.location?.title, "location.title", "Título de ubicación", LIMITS.locationTitle);
   optionalText(c.location?.intro, "location.intro", "Introducción de ubicación", LIMITS.locationIntro);
+  const routeOrigin = text(c.location?.routeOrigin);
+  if (routeOrigin && !safeRouteOrigin(routeOrigin)) {
+    add("location.routeOrigin", "Origen de la casa para rutas: usá una dirección o coordenadas, sin URL, HTML ni esquemas.");
+  }
   if (Object.prototype.hasOwnProperty.call(c.location ?? {}, "mapInput")) {
     const parsed = parseGoogleMapsInput(c.location?.mapInput ?? "");
     if (!parsed.ok) add("location.mapInput", parsed.message);
@@ -980,6 +1042,10 @@ export function validateContent(content) {
     nearby.forEach((item, index) => {
       requiredLine(item?.name, `location.nearby.${index}.name`, `Lugar ${index + 1} · nombre`, LIMITS.nearbyName);
       optionalText(item?.detail, `location.nearby.${index}.detail`, `Lugar ${index + 1} · referencia`, LIMITS.nearbyDetail);
+      if (text(item?.routeUrl)) {
+        const route = resolveNearbyRouteUrl(item.routeUrl, routeOrigin || c.location?.routeOrigin || "");
+        if (!route.ok) add(`location.nearby.${index}.routeUrl`, route.message);
+      }
     });
   }
 

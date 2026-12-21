@@ -63,6 +63,7 @@ const state = {
   publicClient: null,
 };
 let scrollFrame = 0;
+let whatsappRevealTimer = 0;
 const REVIEW_MIN_FILL_MS = 1800;
 const REVIEW_COOLDOWN_MS = 60000;
 const REVIEW_STORAGE_KEY = "casa-las-talas-review-last";
@@ -153,6 +154,9 @@ function showState(kind) {
   $("#contenido").hidden = true;
   $("#site-footer").hidden = true;
   $("#whatsapp-float").hidden = true;
+  $("#whatsapp-float").classList.remove("is-visible");
+  window.clearTimeout(whatsappRevealTimer);
+  whatsappRevealTimer = 0;
   $("#demo-banner").hidden = true;
   $("#empty-state").hidden = kind !== "empty";
   $("#fatal-state").hidden = kind !== "fatal";
@@ -576,19 +580,33 @@ function renderLocation(content) {
 
   setChildren(
     $("#nearby-list"),
-    ...content.location.nearby.map((place) =>
-      el(
+    ...content.location.nearby.map((place) => {
+      const routeUrl = place.routeUrl && isAllowedMapLink(place.routeUrl) ? place.routeUrl : "";
+      return el(
         "li",
         { class: "nearby__item" },
         el("span", { class: "nearby__icon", "aria-hidden": "true" }, icon("pin", { size: 17 })),
         el(
           "div",
-          {},
+          { class: "nearby__content" },
           el("span", { class: "nearby__name", text: place.name }),
           place.detail ? el("span", { class: "nearby__detail", text: place.detail }) : null,
+          routeUrl
+            ? el(
+                "a",
+                {
+                  class: "nearby__route",
+                  href: routeUrl,
+                  target: "_blank",
+                  rel: "noopener noreferrer",
+                },
+                "Ver ruta en Maps",
+                icon("external", { size: 15 }),
+              )
+            : null,
         ),
-      ),
-    ),
+      );
+    }),
   );
 
   const link = $("#map-link");
@@ -665,7 +683,20 @@ function setupContactLinks(content) {
 function syncFloatingVisibility() {
   const floating = $("#whatsapp-float");
   if (!floating) return;
-  floating.hidden = !state.hasWhatsApp;
+  window.clearTimeout(whatsappRevealTimer);
+  whatsappRevealTimer = 0;
+  if (!state.hasWhatsApp) {
+    floating.hidden = true;
+    floating.classList.remove("is-visible");
+    return;
+  }
+  floating.hidden = false;
+  if (floating.classList.contains("is-visible")) return;
+  whatsappRevealTimer = window.setTimeout(() => {
+    whatsappRevealTimer = 0;
+    const current = $("#whatsapp-float");
+    if (current && state.hasWhatsApp && !current.hidden) current.classList.add("is-visible");
+  }, 2500);
 }
 
 function renderContact(content) {
