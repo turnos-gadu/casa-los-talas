@@ -3883,16 +3883,20 @@ html {
     height: calc(100vw * 0.625);
   }
 
+  .factsheet-band {
+    padding-bottom: clamp(1.1rem, 4vw, 1.75rem);
+  }
+
   .hero__copy {
     position: absolute;
     top: 0;
     right: calc(var(--page-gutter) * -1);
     left: calc(var(--page-gutter) * -1);
     z-index: 2;
-    gap: 0.28rem;
+    gap: 0.18rem;
     max-width: none;
     margin: 0;
-    padding: clamp(0.7rem, 3.5vw, 1rem) var(--page-gutter) clamp(1.1rem, 4.5vw, 1.8rem);
+    padding: clamp(0.55rem, 2.8vw, 0.85rem) var(--page-gutter) clamp(0.75rem, 3vw, 1.25rem);
     border-radius: 0;
     color: var(--color-on-dark);
     background: linear-gradient(180deg, rgba(8, 28, 22, 0.82) 0%, rgba(8, 28, 22, 0.62) 50%, rgba(8, 28, 22, 0.44) 78%, rgba(8, 28, 22, 0.2) 93%, rgba(8, 28, 22, 0) 100%);
@@ -3907,7 +3911,7 @@ html {
   .hero__title {
     max-width: none;
     color: var(--color-on-dark);
-    font-size: clamp(2.15rem, 1.2rem + 4.1vw, 3.1rem);
+    font-size: clamp(1.9rem, 1.08rem + 3.45vw, 2.75rem);
     line-height: 0.96;
   }
 
@@ -3922,7 +3926,7 @@ html {
 
   .hero__price {
     color: var(--color-on-dark);
-    font-size: 0.95rem;
+    font-size: 0.92rem;
   }
 
   .hero__price span {
@@ -3939,13 +3943,13 @@ html {
 
 @media (max-width: 359.98px) {
   .hero__copy {
-    gap: 0.2rem;
-    padding-top: 0.6rem;
-    padding-bottom: 0.7rem;
+    gap: 0.1rem;
+    padding-top: 0.4rem;
+    padding-bottom: 0.4rem;
   }
 
   .hero__title {
-    font-size: 2rem;
+    font-size: 1.75rem;
   }
 
   .hero__description {

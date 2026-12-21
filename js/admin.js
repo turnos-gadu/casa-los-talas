@@ -2501,6 +2501,7 @@ function openPhotoDialog(mode, photoId = null, { asCover = false } = {}) {
     return;
   }
   const coverMode = mode === "add" && asCover === true;
+  const initialCropAspect = coverMode ? "4:3" : PHOTO_CROP.defaultAspect;
   if (mode === "add" && !coverMode && !state.photos.length) {
     announce("Primero agregá una portada. Después podés sumar fotos a la galería.", { tone: "error" });
     return;
@@ -2517,7 +2518,7 @@ function openPhotoDialog(mode, photoId = null, { asCover = false } = {}) {
     height: 0,
     cropReady: false,
     cropError: false,
-    crop: defaultCropState(PHOTO_CROP.defaultAspect),
+    crop: defaultCropState(initialCropAspect),
   };
   photoFileSequence += 1;
   $("#photo-form").reset();
@@ -2578,7 +2579,7 @@ async function handlePhotoFileChange() {
   draft.height = loaded.height;
   draft.cropReady = true;
   draft.cropError = false;
-  draft.crop = defaultCropState(detectCropAspect(loaded.width, loaded.height));
+  draft.crop = defaultCropState(draft.asCover ? "4:3" : detectCropAspect(loaded.width, loaded.height));
   refreshPhotoCropUi();
   setPhotoError("");
 }

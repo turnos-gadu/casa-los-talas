@@ -70,6 +70,7 @@ const state = {
 };
 let scrollFrame = 0;
 let whatsappRevealTimer = 0;
+let whatsappRevealReady = false;
 let reviewPhotoSequence = 0;
 const REVIEW_MIN_FILL_MS = 1800;
 const REVIEW_COOLDOWN_MS = 60000;
@@ -164,10 +165,17 @@ function syncStickyHeaderOffset() {
   if (height > 0) document.documentElement.style.setProperty("--site-header-height", `${height}px`);
 }
 
+function isFooterInView() {
+  const footer = $("#site-footer");
+  if (!footer || footer.hidden) return false;
+  const rect = footer.getBoundingClientRect();
+  return rect.top < window.innerHeight && rect.bottom > 0;
+}
+
 function syncBackToTop() {
   const button = $("#back-to-top");
   if (!button) return;
-  const show = !$("#contenido").hidden && window.scrollY > window.innerHeight * 0.7;
+  const show = !$("#contenido").hidden && window.scrollY > window.innerHeight * 0.7 && !isFooterInView();
   button.hidden = !show;
   button.classList.toggle("is-visible", show);
 }
@@ -182,6 +190,7 @@ function showState(kind) {
   $("#whatsapp-float").classList.remove("is-visible");
   window.clearTimeout(whatsappRevealTimer);
   whatsappRevealTimer = 0;
+  whatsappRevealReady = false;
   $("#empty-state").hidden = kind !== "empty";
   $("#fatal-state").hidden = kind !== "fatal";
   document.documentElement.classList.remove("is-locked");
@@ -197,6 +206,7 @@ function showSite() {
   document.body.dataset.ready = "true";
   syncStickyHeaderOffset();
   syncBackToTop();
+  syncFloatingVisibility();
 }
 
 function setBrand(content) {
@@ -712,22 +722,35 @@ function setupContactLinks(content) {
   syncFloatingVisibility();
 }
 
+function isWhatsAppBlocked() {
+  if ($("#contenido").hidden || isFooterInView()) return true;
+  const facts = $("#facts-band");
+  if (!facts || facts.hidden) return false;
+  const rect = facts.getBoundingClientRect();
+  return rect.top < window.innerHeight && rect.bottom > window.innerHeight - 88;
+}
+
 function syncFloatingVisibility() {
   const floating = $("#whatsapp-float");
   if (!floating) return;
-  window.clearTimeout(whatsappRevealTimer);
-  whatsappRevealTimer = 0;
-  if (!state.hasWhatsApp) {
+  if (!state.hasWhatsApp || isWhatsAppBlocked()) {
+    window.clearTimeout(whatsappRevealTimer);
+    whatsappRevealTimer = 0;
     floating.hidden = true;
     floating.classList.remove("is-visible");
     return;
   }
   floating.hidden = false;
-  if (floating.classList.contains("is-visible")) return;
+  if (whatsappRevealReady) {
+    floating.classList.add("is-visible");
+    return;
+  }
+  if (whatsappRevealTimer) return;
   whatsappRevealTimer = window.setTimeout(() => {
     whatsappRevealTimer = 0;
+    whatsappRevealReady = true;
     const current = $("#whatsapp-float");
-    if (current && state.hasWhatsApp && !current.hidden) current.classList.add("is-visible");
+    if (current && state.hasWhatsApp && !current.hidden && !isWhatsAppBlocked()) current.classList.add("is-visible");
   }, 2500);
 }
 
@@ -1708,6 +1731,8 @@ function bindStaticUi() {
   window.addEventListener("resize", debounce(syncStickyHeaderOffset, 120), { passive: true });
   window.addEventListener("scroll", syncBackToTop, { passive: true });
   window.addEventListener("resize", debounce(syncBackToTop, 120), { passive: true });
+  window.addEventListener("scroll", syncFloatingVisibility, { passive: true });
+  window.addEventListener("resize", debounce(syncFloatingVisibility, 120), { passive: true });
   if ("ResizeObserver" in window) {
     const header = $("#site-header");
     if (header) new ResizeObserver(syncStickyHeaderOffset).observe(header);
