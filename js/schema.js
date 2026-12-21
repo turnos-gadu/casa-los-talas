@@ -4,6 +4,7 @@
  */
 
 export const PHOTO_BUCKET = "property-photos";
+export const REVIEW_PHOTOS_BUCKET = "review-photos";
 
 export const CATEGORIES = Object.freeze([
   { id: "living-comedor", label: "Living & Comedor" },
@@ -118,6 +119,53 @@ export const REVIEW_LIMITS = Object.freeze({
   ratingMin: 1,
   ratingMax: 5,
 });
+export const REVIEW_PHOTO_LIMITS = Object.freeze({
+  maxFiles: 3,
+  maxOutputBytes: 1_572_864,
+  maxInputBytes: 20 * 1024 * 1024,
+  maxEdge: 1800,
+  maxPixels: 50_000_000,
+  inputTypes: Object.freeze(["image/jpeg", "image/png", "image/webp"]),
+});
+const REVIEW_PHOTO_UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+export const REVIEW_PHOTO_PATH_PATTERN = new RegExp(`^${REVIEW_PHOTO_UUID}/${REVIEW_PHOTO_UUID}\\.(jpg|png|webp)$`);
+
+export function isValidReviewPhotoPath(value) {
+  return typeof value === "string" && REVIEW_PHOTO_PATH_PATTERN.test(value);
+}
+
+/** Devuelve solo rutas con el formato exacto del bucket, sin duplicados y hasta 3. */
+export function normalizeReviewPhotoPaths(value) {
+  if (!Array.isArray(value)) return [];
+  const paths = [];
+  for (const item of value) {
+    if (!isValidReviewPhotoPath(item) || paths.includes(item)) continue;
+    paths.push(item);
+    if (paths.length === REVIEW_PHOTO_LIMITS.maxFiles) break;
+  }
+  return paths;
+}
+
+/** Acepta únicamente URLs firmadas HTTPS del bucket privado de reseñas de este proyecto. */
+export function safeReviewPhotoSignedUrl(value, supabaseUrl) {
+  if (typeof value !== "string" || !value || typeof supabaseUrl !== "string" || !supabaseUrl) return "";
+  let base;
+  try {
+    base = new URL(supabaseUrl);
+  } catch {
+    return "";
+  }
+  if (base.protocol !== "https:") return "";
+  let url;
+  try {
+    url = new URL(value, base.origin);
+  } catch {
+    return "";
+  }
+  if (url.protocol !== "https:" || url.origin !== base.origin) return "";
+  if (!url.pathname.includes("/storage/v1/object/sign/review-photos/") && !url.pathname.includes("/object/sign/review-photos/")) return "";
+  return url.href;
+}
 
 /** Filas orientativas para verificar: nunca incluyen distancias ni comercios confirmados. */
 export function nearbyDraftSuggestions() {
@@ -270,6 +318,7 @@ export function normalizeReviewRow(row) {
     created_at: typeof row.created_at === "string" ? row.created_at.slice(0, 40) : "",
     updated_at: typeof row.updated_at === "string" ? row.updated_at.slice(0, 40) : "",
     approved_at: typeof row.approved_at === "string" ? row.approved_at.slice(0, 40) : null,
+    photo_paths: normalizeReviewPhotoPaths(row.photo_paths),
   };
 }
 
@@ -763,7 +812,10 @@ function coerceContent(raw, { forPublic = false } = {}) {
         };
       })
       .filter((video) => !forPublic || video.youtubeId),
-    reviews: { enabled: r.reviews?.enabled === true },
+    reviews: {
+      enabled: r.reviews?.enabled === true,
+      photosEnabled: r.reviews?.photosEnabled === true,
+    },
     availability: {
       enabled: r.availability?.enabled === true,
       prices: coerceAvailabilityPrices(r.availability?.prices, forPublic),

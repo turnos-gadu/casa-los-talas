@@ -7,6 +7,7 @@ import {
   MAX_PHOTOS,
   MAX_CUSTOM_CATEGORIES,
   PHOTO_BUCKET,
+  REVIEW_PHOTOS_BUCKET,
   CATEGORY_LABEL_MAX,
   CATEGORY_SLUG_MAX,
   NEARBY_DRAFT_PREFIX,
@@ -30,6 +31,7 @@ import {
   nearbyDraftSuggestions,
   prepareContentForSave,
   resolvePhotoUrl,
+  safeReviewPhotoSignedUrl,
   validateContent,
 } from "./schema.js";
 import { demoContent, demoPhotos } from "./demo.js";
@@ -109,7 +111,7 @@ const state = {
 const demoBlobUrls = new Set();
 let fieldSequence = 0;
 let photoFileSequence = 0;
-const REVIEW_COLUMNS = "id,name,rating,comment,status,created_at,updated_at,approved_at";
+const REVIEW_COLUMNS = "id,name,rating,comment,status,created_at,updated_at,approved_at,photo_paths";
 const DEMO_REVIEWS = [
   {
     id: "demo-review-1",
@@ -824,6 +826,12 @@ function buildReviewsPanel() {
           path: "reviews.enabled",
           wide: true,
         }),
+        makeCheckbox({
+          label: "Permitir fotos en las reseñas",
+          description: "Habilita hasta 3 fotos opcionales (JPEG, PNG o WebP, máximo 1,5 MB cada una) en el formulario público. Si lo desactivás, se oculta el selector de fotos; las fotos ya aprobadas siguen visibles.",
+          path: "reviews.photosEnabled",
+          wide: true,
+        }),
       ]),
     ]),
     panelSection("Moderación de reseñas", "Aprobá, editá, ocultá o eliminá reseñas. Las pendientes y ocultas no son visibles en la landing.", [
@@ -1410,6 +1418,9 @@ function formatAdminReviewDate(value) {
 function reviewLoadErrorMessage(error) {
   const code = String(error?.code ?? "");
   const message = String(error?.message ?? "").toLowerCase();
+  if (code === "42703" || message.includes("photo_paths")) {
+    return "No pudimos cargar las reseñas con fotos. Aplicá la migración 202612200004_review_photos.sql en Supabase y recargá el panel.";
+  }
   if (
     code === "42P01" ||
     code === "PGRST205" ||
@@ -1421,6 +1432,35 @@ function reviewLoadErrorMessage(error) {
   return "No pudimos cargar las reseñas. Revisá tu conexión e intentá de nuevo.";
 }
 
+async function attachAdminReviewPhotoUrls(rows) {
+  const withPaths = rows.map((row) => {
+    const paths = Array.isArray(row.photo_paths) ? row.photo_paths : [];
+    return {
+      ...row,
+      photo_paths: paths,
+      photo_previews: paths.map((path) => ({ path, url: "" })),
+    };
+  });
+  if (state.demo) return withPaths;
+  const paths = [...new Set(withPaths.flatMap((row) => row.photo_paths))];
+  if (!paths.length) return withPaths;
+  const urls = new Map();
+  try {
+    const { data, error } = await state.client.storage.from(REVIEW_PHOTOS_BUCKET).createSignedUrls(paths, 3600);
+    if (error) throw error;
+    for (const item of data ?? []) {
+      const url = safeReviewPhotoSignedUrl(item?.signedUrl ?? item?.signedURL, state.config.supabaseUrl);
+      if (item?.path && url) urls.set(item.path, url);
+    }
+  } catch {
+    // La reseña sigue siendo moderable aunque falle la vista previa de sus fotos.
+  }
+  return withPaths.map((row) => ({
+    ...row,
+    photo_previews: row.photo_paths.map((path) => ({ path, url: urls.get(path) ?? "" })),
+  }));
+}
+
 async function loadAdminReviews() {
   if (!state.workspaceActive) return;
   state.reviewsBusy = true;
@@ -1430,11 +1470,13 @@ async function loadAdminReviews() {
   try {
     if (state.demo) {
       await wait(150);
-      state.reviews = sortReviewsForAdmin(DEMO_REVIEWS.map((review) => ({ ...review })));
+      const demoRows = DEMO_REVIEWS.map((review) => ({ ...review, photo_paths: [] }));
+      state.reviews = sortReviewsForAdmin(await attachAdminReviewPhotoUrls(demoRows));
     } else {
       const { data, error } = await state.client.from("reviews").select(REVIEW_COLUMNS).order("created_at", { ascending: false });
       if (error) throw error;
-      state.reviews = sortReviewsForAdmin((data ?? []).map((row) => normalizeReviewRow(row)).filter(Boolean));
+      const rows = (data ?? []).map((row) => normalizeReviewRow(row)).filter(Boolean);
+      state.reviews = sortReviewsForAdmin(await attachAdminReviewPhotoUrls(rows));
     }
   } catch (error) {
     state.reviews = [];
@@ -1461,6 +1503,10 @@ function reviewActionButton(action, reviewId, label, iconName = "") {
 
 function reviewAdminCard(review) {
   const created = formatAdminReviewDate(review.created_at);
+  const photoPaths = Array.isArray(review.photo_paths) ? review.photo_paths : [];
+  const previews = Array.isArray(review.photo_previews) ? review.photo_previews : [];
+  const photoCount = photoPaths.length;
+  const photoLabel = photoCount === 1 ? "1 foto" : `${photoCount} fotos`;
   return el(
     "article",
     { class: "review-admin-card", dataset: { reviewId: review.id, status: review.status } },
@@ -1473,12 +1519,52 @@ function reviewAdminCard(review) {
         el("h3", { class: "review-admin-card__name", text: review.name }),
         el("p", {
           class: "review-admin-card__meta",
-          text: `${"★".repeat(review.rating)}${"☆".repeat(5 - review.rating)} · ${review.rating} de 5${created ? ` · ${created}` : ""}`,
+          text: `${"★".repeat(review.rating)}${"☆".repeat(5 - review.rating)} · ${review.rating} de 5${created ? ` · ${created}` : ""}${photoCount ? ` · ${photoLabel}` : ""}`,
         }),
       ),
       el("span", { class: `review-admin-card__status review-admin-card__status--${review.status}`, text: REVIEW_STATUSES[review.status] ?? review.status }),
     ),
     el("p", { class: "review-admin-card__comment", text: review.comment }),
+    photoCount
+      ? el(
+          "div",
+          { class: "review-admin-card__photos" },
+          ...photoPaths.map((path, index) => {
+            const preview = previews[index]?.path === path ? previews[index].url : "";
+            const photoNumber = index + 1;
+            return el(
+              "div",
+              { class: "review-admin-card__photo-item" },
+              preview
+                ? el(
+                    "a",
+                    {
+                      class: "review-admin-card__photo",
+                      href: preview,
+                      target: "_blank",
+                      rel: "noopener noreferrer",
+                      title: "Abrir foto en una pestaña nueva",
+                      "aria-label": `Abrir foto ${photoNumber} de la reseña de ${review.name}`,
+                    },
+                    el("img", { src: preview, alt: "", decoding: "sync", width: "240", height: "240" }),
+                  )
+                : el("span", { class: "review-admin-card__photo review-admin-card__photo--missing", text: "Sin vista previa" }),
+              el(
+                "button",
+                {
+                  class: "button button--outline button--sm review-admin-card__photo-remove",
+                  type: "button",
+                  dataset: { reviewAction: "remove-photo", reviewId: review.id, photoIndex: String(index) },
+                  disabled: state.reviewsBusy,
+                  "aria-label": `Quitar foto ${photoNumber} de la reseña de ${review.name}`,
+                },
+                icon("close", { size: 14 }),
+                "Quitar",
+              ),
+            );
+          }),
+        )
+      : null,
     el(
       "div",
       { class: "review-admin-card__actions" },
@@ -1655,6 +1741,7 @@ async function handleReviewFormSubmit(event) {
       saved = normalizeReviewRow(data);
       if (!saved) throw new Error("review_insert");
     }
+    if (!state.demo) saved = (await attachAdminReviewPhotoUrls([saved]))[0];
     upsertReviewInState(saved);
     closeReviewEditor();
     renderReviewAdmin();
@@ -1685,6 +1772,7 @@ async function setReviewStatus(review, nextStatus) {
       saved = normalizeReviewRow(data);
       if (!saved) throw new Error("review_status");
     }
+    if (!state.demo) saved = (await attachAdminReviewPhotoUrls([saved]))[0];
     upsertReviewInState(saved);
     renderReviewAdmin();
     announce(nextStatus === "approved" ? "Reseña aprobada. Ya se muestra en la landing si el interruptor está activo." : "Reseña oculta. Ya no se muestra en la landing.", {
@@ -1699,11 +1787,18 @@ async function setReviewStatus(review, nextStatus) {
 
 async function deleteReviewById(id) {
   if (state.reviewsBusy) return;
+  const review = state.reviews.find((item) => item.id === id);
+  if (!review) return;
   setReviewsBusy(true);
   try {
     if (state.demo) {
       await wait(150);
     } else {
+      const photoPaths = Array.isArray(review.photo_paths) ? review.photo_paths : [];
+      if (photoPaths.length) {
+        const { error: cleanupError } = await state.client.storage.from(REVIEW_PHOTOS_BUCKET).remove(photoPaths);
+        if (cleanupError) throw Object.assign(new Error("review_photo_cleanup"), { code: "review_photo_cleanup" });
+      }
       const { error } = await state.client.from("reviews").delete().eq("id", id);
       if (error) throw error;
     }
@@ -1711,8 +1806,56 @@ async function deleteReviewById(id) {
     if (state.reviewDraft?.id === id) closeReviewEditor();
     renderReviewAdmin();
     announce("Reseña eliminada.", { timeout: 3500 });
+  } catch (error) {
+    announce(
+      error?.code === "review_photo_cleanup"
+        ? "No pudimos eliminar las fotos de Storage; la reseña no se eliminó."
+        : "No pudimos eliminar la reseña. Intentá nuevamente.",
+      { tone: "error", timeout: 5200 },
+    );
+  } finally {
+    setReviewsBusy(false);
+  }
+}
+
+async function removeReviewPhoto(review, photoIndex) {
+  if (state.reviewsBusy) return;
+  const photoPaths = Array.isArray(review.photo_paths) ? review.photo_paths : [];
+  const path = photoPaths[photoIndex];
+  if (!path) return;
+  setReviewsBusy(true);
+  try {
+    if (state.demo) {
+      await wait(150);
+      const current = state.reviews.find((item) => item.id === review.id) ?? review;
+      const nextPaths = (current.photo_paths ?? []).filter((_, index) => index !== photoIndex);
+      const nextPreviews = (current.photo_previews ?? []).filter((_, index) => index !== photoIndex);
+      upsertReviewInState({
+        ...current,
+        photo_paths: nextPaths,
+        photo_previews: nextPreviews,
+        updated_at: new Date().toISOString(),
+      });
+    } else {
+      const { error: cleanupError } = await state.client.storage.from(REVIEW_PHOTOS_BUCKET).remove([path]);
+      if (cleanupError) throw cleanupError;
+      const nextPaths = photoPaths.filter((_, index) => index !== photoIndex);
+      const { data, error } = await state.client
+        .from("reviews")
+        .update({ photo_paths: nextPaths })
+        .eq("id", review.id)
+        .select(REVIEW_COLUMNS)
+        .single();
+      if (error || !data) throw error ?? new Error("review_photo_remove");
+      let saved = normalizeReviewRow(data);
+      if (!saved) throw new Error("review_photo_remove");
+      saved = (await attachAdminReviewPhotoUrls([saved]))[0];
+      upsertReviewInState(saved);
+    }
+    renderReviewAdmin();
+    announce("Foto quitada de la reseña.", { timeout: 3500 });
   } catch {
-    announce("No pudimos eliminar la reseña. Intentá nuevamente.", { tone: "error", timeout: 5200 });
+    announce("No pudimos quitar la foto. Intentá nuevamente.", { tone: "error", timeout: 5200 });
   } finally {
     setReviewsBusy(false);
   }
@@ -1727,10 +1870,22 @@ function handleReviewListClick(event) {
   if (action === "edit") openReviewEditor(review);
   else if (action === "approve") void setReviewStatus(review, "approved");
   else if (action === "hide") void setReviewStatus(review, "hidden");
+  else if (action === "remove-photo") {
+    const photoIndex = Number(button.dataset.photoIndex);
+    if (!Number.isInteger(photoIndex) || !review.photo_paths?.[photoIndex]) return;
+    openConfirmDialog({
+      title: "Quitar foto",
+      message: `¿Quitar la foto ${photoIndex + 1} de la reseña de “${review.name}”? También se eliminará de Storage.`,
+      acceptLabel: "Quitar foto",
+      onAccept: async () => {
+        await removeReviewPhoto(review, photoIndex);
+      },
+    });
+  }
   else if (action === "delete") {
     openConfirmDialog({
       title: "Eliminar reseña",
-      message: `¿Eliminar la reseña de “${review.name}”? Esta acción no se puede deshacer.`,
+      message: `¿Eliminar la reseña de “${review.name}”?${review.photo_paths?.length ? " También se borrarán sus fotos." : ""} Esta acción no se puede deshacer.`,
       acceptLabel: "Eliminar reseña",
       onAccept: async () => {
         await deleteReviewById(review.id);

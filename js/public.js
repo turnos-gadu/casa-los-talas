@@ -3,6 +3,8 @@ import {
   EXAMPLE_WHATSAPP_NUMBER,
   REFERENCE_LOCATION_INTRO,
   REFERENCE_MAP_URL,
+  REVIEW_PHOTOS_BUCKET,
+  REVIEW_PHOTO_LIMITS,
   categoryLabel,
   cleanLine,
   formatNumber,
@@ -18,6 +20,7 @@ import {
   normalizeWhatsApp,
   nearbyDraftSuggestions,
   resolvePhotoUrl,
+  safeReviewPhotoSignedUrl,
   telHref,
   toParagraphs,
   validateContent,
@@ -26,6 +29,7 @@ import {
   youtubeWatchUrl,
 } from "./schema.js";
 import { demoContent, demoPhotos } from "./demo.js";
+import { describeReviewPhotoError, prepareReviewPhoto } from "./images.js";
 import { icon } from "./icons.js";
 import {
   announce,
@@ -60,13 +64,19 @@ const state = {
   reviewsError: false,
   reviewSubmitting: false,
   reviewReadyAt: 0,
+  reviewPhotos: [],
+  reviewPhotosBusy: false,
+  lightboxSource: "gallery",
+  reviewLightboxItems: [],
   publicClient: null,
 };
 let scrollFrame = 0;
 let whatsappRevealTimer = 0;
+let reviewPhotoSequence = 0;
 const REVIEW_MIN_FILL_MS = 1800;
 const REVIEW_COOLDOWN_MS = 60000;
 const REVIEW_STORAGE_KEY = "casa-las-talas-review-last";
+const REVIEW_PHOTO_URL_TTL_SECONDS = 3600;
 const wait = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
 
 function readConfig() {
@@ -157,7 +167,6 @@ function showState(kind) {
   $("#whatsapp-float").classList.remove("is-visible");
   window.clearTimeout(whatsappRevealTimer);
   whatsappRevealTimer = 0;
-  $("#demo-banner").hidden = true;
   $("#empty-state").hidden = kind !== "empty";
   $("#fatal-state").hidden = kind !== "fatal";
   document.documentElement.classList.remove("is-locked");
@@ -877,6 +886,7 @@ function renderVideos(content) {
 
 function reviewCard(review) {
   const stars = `${"★".repeat(review.rating)}${"☆".repeat(5 - review.rating)}`;
+  const photoUrls = Array.isArray(review.photo_urls) ? review.photo_urls : [];
   return el(
     "article",
     { class: "review-card" },
@@ -892,12 +902,242 @@ function reviewCard(review) {
       ),
     ),
     el("p", { class: "review-card__comment", text: review.comment }),
+    photoUrls.length
+      ? el(
+          "div",
+          { class: "review-card__photos" },
+          ...photoUrls.map((url, index) =>
+            el(
+              "button",
+              {
+                class: "review-card__photo",
+                type: "button",
+                dataset: { reviewId: review.id, reviewPhotoIndex: String(index) },
+                "aria-label": `Ampliar foto ${index + 1} de la reseña de ${review.name}`,
+              },
+              el("img", {
+                src: url,
+                alt: "",
+                loading: "lazy",
+                decoding: "async",
+                width: "320",
+                height: "320",
+              }),
+            ),
+          ),
+        )
+      : null,
   );
+}
+
+function setReviewPhotosError(message) {
+  const node = $("#review-photos-error");
+  if (!node) return;
+  node.hidden = !message;
+  node.textContent = message || "";
+}
+
+function renderReviewPhotos() {
+  const list = $("#review-photos-preview");
+  const status = $("#review-photos-status");
+  const picker = $("#review-photos-picker");
+  const input = $("#review-photos");
+  const pickerText = $("#review-photos-picker-text");
+  if (!list) return;
+  setChildren(
+    list,
+    ...state.reviewPhotos.map((photo, index) =>
+      el(
+        "li",
+        { class: "review-photos__item" },
+        el("img", {
+          class: "review-photos__image",
+          src: photo.url,
+          alt: `Foto ${index + 1} lista para enviar`,
+          width: "96",
+          height: "96",
+          decoding: "sync",
+        }),
+        el(
+          "button",
+          {
+            class: "review-photos__remove",
+            type: "button",
+            title: "Quitar foto",
+            "aria-label": `Quitar foto ${index + 1}`,
+            dataset: { reviewPhotoRemove: String(index) },
+          },
+          icon("close", { size: 16 }),
+        ),
+      ),
+    ),
+  );
+  const enabled = state.content?.reviews?.enabled === true && state.content?.reviews?.photosEnabled === true;
+  const full = state.reviewPhotos.length >= REVIEW_PHOTO_LIMITS.maxFiles;
+  const busy = state.reviewPhotosBusy || state.reviewSubmitting;
+  const field = $("#review-photos-field");
+  if (field) field.hidden = !enabled;
+  if (input) input.disabled = !enabled || busy || full;
+  if (picker) {
+    picker.classList.toggle("is-disabled", !enabled || busy || full);
+    picker.setAttribute("aria-disabled", String(!enabled || busy || full));
+  }
+  if (pickerText) {
+    pickerText.textContent = full ? "Máximo 3 fotos" : state.reviewPhotos.length ? "Agregar otra foto" : "Agregar fotos";
+  }
+  if (status) {
+    const message = state.reviewPhotosBusy
+      ? "Procesando fotos…"
+      : state.reviewPhotos.length
+        ? `${state.reviewPhotos.length} de ${REVIEW_PHOTO_LIMITS.maxFiles} ${state.reviewPhotos.length === 1 ? "foto lista" : "fotos listas"} para enviar.`
+        : "";
+    status.hidden = !message;
+    status.textContent = message;
+  }
+}
+
+function resetReviewPhotos() {
+  for (const photo of state.reviewPhotos) {
+    if (photo?.url) URL.revokeObjectURL(photo.url);
+  }
+  state.reviewPhotos = [];
+  state.reviewPhotosBusy = false;
+  setReviewPhotosError("");
+  renderReviewPhotos();
+}
+
+async function handleReviewPhotoSelection(event) {
+  const input = event.currentTarget;
+  const files = Array.from(input.files ?? []);
+  input.value = "";
+  if (!(state.content?.reviews?.enabled === true && state.content?.reviews?.photosEnabled === true)) return;
+  if (state.reviewPhotosBusy || state.reviewSubmitting || !files.length) return;
+  setReviewPhotosError("");
+  const remaining = Math.max(0, REVIEW_PHOTO_LIMITS.maxFiles - state.reviewPhotos.length);
+  if (remaining === 0) {
+    setReviewPhotosError("Ya tenés 3 fotos. Quitá una para agregar otra.");
+    renderReviewPhotos();
+    return;
+  }
+  const selected = files.slice(0, remaining);
+  const skipped = files.length - selected.length;
+  state.reviewPhotosBusy = true;
+  renderReviewPhotos();
+  const problems = [];
+  try {
+    for (const file of selected) {
+      if (!(state.content?.reviews?.photosEnabled === true)) break;
+      let prepared;
+      try {
+        prepared = await prepareReviewPhoto(file);
+      } catch {
+        prepared = { ok: false, code: "optimize" };
+      }
+      if (!prepared.ok) {
+        problems.push(`${file.name || "La foto"}: ${describeReviewPhotoError(prepared.code)}`);
+        continue;
+      }
+      const url = URL.createObjectURL(prepared.blob);
+      state.reviewPhotos.push({
+        id: `review-photo-${reviewPhotoSequence += 1}`,
+        name: file.name || "foto",
+        url,
+        ...prepared,
+      });
+      if (state.reviewPhotos.length >= REVIEW_PHOTO_LIMITS.maxFiles) break;
+    }
+  } finally {
+    state.reviewPhotosBusy = false;
+    renderReviewPhotos();
+  }
+  let message = problems.length
+    ? problems.length === 1
+      ? problems[0]
+      : `${problems[0]} (${problems.length - 1} archivo(s) más con problemas).`
+    : "";
+  if (skipped > 0) {
+    const suffix = `Solo podés agregar hasta ${REVIEW_PHOTO_LIMITS.maxFiles} fotos; se omitieron ${skipped}.`;
+    message = message ? `${message} ${suffix}` : suffix;
+  }
+  setReviewPhotosError(message);
+}
+
+function removeSelectedReviewPhoto(index) {
+  if (state.reviewPhotosBusy || state.reviewSubmitting) return;
+  const photo = state.reviewPhotos[index];
+  if (!photo) return;
+  state.reviewPhotos.splice(index, 1);
+  if (photo.url) URL.revokeObjectURL(photo.url);
+  setReviewPhotosError("");
+  renderReviewPhotos();
+  const input = $("#review-photos");
+  if (input) focusWithoutScroll(input);
+}
+
+function reviewPhotoUrlMap(items) {
+  const map = new Map();
+  for (const item of Array.isArray(items) ? items : []) {
+    const path = typeof item?.path === "string" ? item.path : "";
+    const url = safeReviewPhotoSignedUrl(item?.signedUrl ?? item?.signedURL, state.config.supabaseUrl);
+    if (path && url) map.set(path, url);
+  }
+  return map;
+}
+
+async function attachLandingReviewPhotoUrls(rows) {
+  const paths = [...new Set(rows.flatMap((row) => row.photo_paths ?? []))];
+  if (!paths.length || state.config.demo) {
+    return rows.map((row) => ({ ...row, photo_urls: [] }));
+  }
+  try {
+    const { data, error } = await state.publicClient.storage
+      .from(REVIEW_PHOTOS_BUCKET)
+      .createSignedUrls(paths, REVIEW_PHOTO_URL_TTL_SECONDS);
+    if (error) throw error;
+    const map = reviewPhotoUrlMap(data);
+    return rows.map((row) => ({
+      ...row,
+      photo_urls: (row.photo_paths ?? []).map((path) => map.get(path)).filter(Boolean),
+    }));
+  } catch {
+    return rows.map((row) => ({ ...row, photo_urls: [] }));
+  }
+}
+
+async function uploadReviewPhotos(photos) {
+  if (!photos.length) return [];
+  if (photos.length > REVIEW_PHOTO_LIMITS.maxFiles) throw new Error("review_photo_limit");
+  if (!globalThis.crypto || typeof globalThis.crypto.randomUUID !== "function") throw new Error("uuid");
+  const submissionId = globalThis.crypto.randomUUID();
+  const uploaded = [];
+  try {
+    for (const photo of photos) {
+      const path = `${submissionId}/${globalThis.crypto.randomUUID()}.${photo.ext}`;
+      const { error } = await state.publicClient.storage.from(REVIEW_PHOTOS_BUCKET).upload(path, photo.blob, {
+        contentType: photo.mime,
+        cacheControl: "3600",
+        upsert: false,
+      });
+      if (error) throw error;
+      uploaded.push(path);
+    }
+    return uploaded;
+  } catch (error) {
+    if (uploaded.length) {
+      try {
+        await state.publicClient.storage.from(REVIEW_PHOTOS_BUCKET).remove(uploaded);
+      } catch {
+        // Las políticas solo permiten borrar a la dueña; los archivos privados quedan para limpieza.
+      }
+    }
+    throw error;
+  }
 }
 
 function resetReviewForm() {
   const form = $("#review-form");
   if (form) form.reset();
+  resetReviewPhotos();
   for (const id of ["#review-name", "#review-rating", "#review-comment"]) {
     const field = $(id);
     if (field) field.removeAttribute("aria-invalid");
@@ -925,6 +1165,7 @@ function setReviewFormBusy(busy) {
   button.disabled = busy;
   button.textContent = busy ? "Enviando…" : "Enviar reseña";
   button.setAttribute("aria-busy", String(busy));
+  renderReviewPhotos();
 }
 
 function renderReviewsState() {
@@ -973,6 +1214,7 @@ function prepareReviewsSection(content) {
   const enabled = content.reviews?.enabled === true;
   section.hidden = !enabled;
   if (!enabled) {
+    resetReviewForm();
     setChildren($("#reviews-list"));
     const status = $("#reviews-status");
     if (status) status.hidden = true;
@@ -1003,11 +1245,12 @@ async function loadLandingReviews() {
       if (!state.publicClient) state.publicClient = createReader(state.config);
       const { data, error } = await state.publicClient
         .from("reviews")
-        .select("id,name,rating,comment,status,created_at")
+        .select("id,name,rating,comment,status,created_at,photo_paths")
         .eq("status", "approved")
         .order("created_at", { ascending: false });
       if (error) throw error;
       rows = (data ?? []).map((row) => normalizeReviewRow(row)).filter((row) => row && row.status === "approved");
+      rows = await attachLandingReviewPhotoUrls(rows);
     }
     state.reviews = rows;
     state.reviewsError = false;
@@ -1025,6 +1268,10 @@ async function handleReviewSubmit(event) {
   event.preventDefault();
   if (state.reviewSubmitting || !state.content?.reviews?.enabled) return;
   setReviewFormMessage("");
+  if (state.reviewPhotosBusy) {
+    setReviewFormMessage("Estamos procesando las fotos. Esperá un momento y volvé a intentar.");
+    return;
+  }
   const honeypot = $("#review-website");
   if (honeypot?.value.trim()) return;
   if (performance.now() - state.reviewReadyAt < REVIEW_MIN_FILL_MS) {
@@ -1059,18 +1306,23 @@ async function handleReviewSubmit(event) {
     setReviewFormMessage(first?.message ?? "Revisá los datos de la reseña.");
     return;
   }
+  const photosForSubmit = state.content?.reviews?.photosEnabled === true ? state.reviewPhotos.slice() : [];
   state.reviewSubmitting = true;
   setReviewFormBusy(true);
+  let uploadedPaths = [];
   try {
     if (state.config.demo) {
       await wait(260);
     } else {
       if (!state.publicClient) state.publicClient = createReader(state.config);
-      const { error } = await state.publicClient.from("reviews").insert({
+      uploadedPaths = await uploadReviewPhotos(photosForSubmit);
+      const payload = {
         name: result.review.name,
         rating: result.review.rating,
         comment: result.review.comment,
-      });
+      };
+      if (uploadedPaths.length) payload.photo_paths = uploadedPaths;
+      const { error } = await state.publicClient.from("reviews").insert(payload);
       if (error) throw error;
     }
     try {
@@ -1082,6 +1334,13 @@ async function handleReviewSubmit(event) {
     state.reviewReadyAt = performance.now();
     setReviewFormMessage("Gracias. Tu reseña quedó pendiente de aprobación.", "success");
   } catch {
+    if (!state.config.demo && uploadedPaths.length) {
+      try {
+        await state.publicClient.storage.from(REVIEW_PHOTOS_BUCKET).remove(uploadedPaths);
+      } catch {
+        // La limpieza anónima puede estar bloqueada por RLS; los archivos quedan privados.
+      }
+    }
     setReviewFormMessage("No pudimos enviar la reseña. Intentá nuevamente en unos minutos.");
   } finally {
     state.reviewSubmitting = false;
@@ -1096,7 +1355,6 @@ function renderPage(model) {
   state.categories = getGalleryCategories(model.content.gallery?.customCategories, state.galleryPhotos);
   state.isDemo = model.isDemo || model.content.meta.isDemo;
   state.category = "all";
-  $("#demo-banner").hidden = !state.isDemo;
   setBrand(model.content);
   renderHero(model.content);
   renderFacts(model.content);
@@ -1114,23 +1372,35 @@ function renderPage(model) {
 
 /* ---------- Visor de fotos ---------- */
 
+function lightboxItems() {
+  return state.lightboxSource === "review" ? state.reviewLightboxItems : state.filtered;
+}
+
 function renderLightbox({ animate = false } = {}) {
-  const photo = state.filtered[state.lightboxIndex];
+  const items = lightboxItems();
+  const photo = items[state.lightboxIndex];
   if (!photo) return;
+  const isReview = state.lightboxSource === "review";
   const image = $("#lightbox-image");
   const error = $("#lightbox-error");
-  const url = resolvePhotoUrl(photo, state.config);
+  const url = isReview ? photo.url : resolvePhotoUrl(photo, state.config);
   error.hidden = true;
   image.hidden = false;
   image.classList.remove("is-broken");
   if (image.src !== new URL(url, document.baseURI).href) image.src = url;
-  image.alt = `${photo.title}. ${photo.description}`;
-  $("#lightbox-count").textContent = `${state.lightboxIndex + 1} / ${state.filtered.length}`;
-  $("#lightbox-category").textContent = categoryLabel(photo.category, state.categories);
+  image.alt = isReview ? photo.alt : `${photo.title}. ${photo.description}`;
+  $("#lightbox-count").textContent = `${state.lightboxIndex + 1} / ${items.length}`;
+  $("#lightbox-category").textContent = isReview ? "Foto de reseña" : categoryLabel(photo.category, state.categories);
   $("#lightbox-title").textContent = photo.title;
   $("#lightbox-description").textContent = photo.description;
+  const hint = $("#lightbox-hint");
+  if (hint) {
+    hint.textContent = isReview
+      ? "Deslizá para recorrer las fotos de esta reseña."
+      : "En el celular, deslizá la foto para recorrer la galería.";
+  }
 
-  const multiple = state.filtered.length > 1;
+  const multiple = items.length > 1;
   $("#lightbox-prev").disabled = !multiple;
   $("#lightbox-next").disabled = !multiple;
   if (animate && !prefersReducedMotion()) {
@@ -1143,7 +1413,28 @@ function renderLightbox({ animate = false } = {}) {
 
 function openLightbox(index) {
   if (!state.filtered.length) return;
+  state.lightboxSource = "gallery";
+  state.reviewLightboxItems = [];
   const length = state.filtered.length;
+  state.lightboxIndex = ((Number(index) % length) + length) % length;
+  state.lightboxTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  renderLightbox();
+  const dialog = $("#lightbox");
+  if (!dialog.open) dialog.showModal();
+  lockScroll(true);
+}
+
+function openReviewLightbox(review, index) {
+  const urls = Array.isArray(review.photo_urls) ? review.photo_urls : [];
+  if (!urls.length) return;
+  state.lightboxSource = "review";
+  state.reviewLightboxItems = urls.map((url, photoIndex) => ({
+    url,
+    alt: `Foto ${photoIndex + 1} de la reseña de ${review.name}`,
+    title: `Foto de ${review.name}`,
+    description: review.comment,
+  }));
+  const length = state.reviewLightboxItems.length;
   state.lightboxIndex = ((Number(index) % length) + length) % length;
   state.lightboxTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   renderLightbox();
@@ -1158,7 +1449,7 @@ function closeLightbox() {
 }
 
 function stepLightbox(direction) {
-  const length = state.filtered.length;
+  const length = lightboxItems().length;
   if (length < 2) return;
   state.lightboxIndex = (state.lightboxIndex + direction + length) % length;
   renderLightbox({ animate: true });
@@ -1188,6 +1479,8 @@ function bindLightbox() {
     image.removeAttribute("src");
     if (state.lightboxTrigger instanceof HTMLElement) focusWithoutScroll(state.lightboxTrigger);
     state.lightboxTrigger = null;
+    state.lightboxSource = "gallery";
+    state.reviewLightboxItems = [];
   });
   dialog.addEventListener("keydown", (event) => {
     if (event.key === "ArrowLeft") {
@@ -1202,7 +1495,7 @@ function bindLightbox() {
       renderLightbox({ animate: true });
     } else if (event.key === "End") {
       event.preventDefault();
-      state.lightboxIndex = state.filtered.length - 1;
+      state.lightboxIndex = Math.max(0, lightboxItems().length - 1);
       renderLightbox({ animate: true });
     }
   });
@@ -1346,6 +1639,17 @@ function bindStaticUi() {
     if (trigger) openVideoDialog(trigger.dataset.videoId);
   });
   $("#review-form").addEventListener("submit", handleReviewSubmit);
+  $("#review-photos").addEventListener("change", handleReviewPhotoSelection);
+  $("#review-photos-preview").addEventListener("click", (event) => {
+    const button = event.target instanceof Element ? event.target.closest("[data-review-photo-remove]") : null;
+    if (button) removeSelectedReviewPhoto(Number(button.dataset.reviewPhotoRemove));
+  });
+  $("#reviews-list").addEventListener("click", (event) => {
+    const trigger = event.target instanceof Element ? event.target.closest("[data-review-photo-index]") : null;
+    if (!trigger) return;
+    const review = state.reviews.find((item) => item.id === trigger.dataset.reviewId);
+    if (review) openReviewLightbox(review, Number(trigger.dataset.reviewPhotoIndex));
+  });
 
   $("#gallery-filters").addEventListener("click", (event) => {
     const button = event.target instanceof Element ? event.target.closest(".filter") : null;

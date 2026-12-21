@@ -16,13 +16,6 @@
   <body class="site-body">
     <a class="skip-link" href="#contenido">Saltar al contenido</a>
 
-    <div id="demo-banner" class="demo-banner" role="region" aria-label="Aviso de demostración" hidden>
-      <div class="wrap demo-banner__inner">
-        <strong>Contenido de demostración</strong>
-        <span>Las fotos, los datos y el número de contacto son de ejemplo.</span>
-      </div>
-    </div>
-
     <main id="contenido" class="site-main" hidden>
       <section class="hero" id="inicio" aria-labelledby="hero-title">
         <header class="site-header">
@@ -204,6 +197,18 @@
                   <label class="review-form__label" for="review-comment">Comentario</label>
                   <textarea id="review-comment" class="review-form__input" name="comment" rows="4" maxlength="800" required></textarea>
                 </div>
+                <div id="review-photos-field" class="review-form__field review-photos" hidden>
+                  <p class="review-form__label">Fotos <span class="review-photos__optional">(opcional, hasta 3)</span></p>
+                  <p id="review-photos-hint" class="review-form__hint">JPEG, PNG o WebP · las comprimimos antes de enviar · máximo 1,5 MB por foto.</p>
+                  <ul id="review-photos-preview" class="review-photos__preview" aria-label="Fotos seleccionadas"></ul>
+                  <label id="review-photos-picker" class="review-photos__picker">
+                    <input id="review-photos" class="visually-hidden" type="file" name="photos" accept="image/jpeg,image/png,image/webp" multiple aria-describedby="review-photos-hint review-photos-error">
+                    <span class="icon-slot" data-icon="plus" aria-hidden="true"></span>
+                    <span id="review-photos-picker-text">Agregar fotos</span>
+                  </label>
+                  <p id="review-photos-status" class="review-form__hint" role="status" aria-live="polite" hidden></p>
+                  <p id="review-photos-error" class="review-form__message" role="alert" hidden></p>
+                </div>
                 <div class="review-form__trap" aria-hidden="true">
                   <label for="review-website">Sitio web (dejalo vacío)</label>
                   <input id="review-website" name="website" type="text" tabindex="-1" autocomplete="off">
@@ -331,12 +336,12 @@
             <span class="icon-slot" data-icon="chevronRight" aria-hidden="true"></span>
           </button>
         </div>
-        <footer class="lightbox__caption">
+        <div class="lightbox__caption">
           <p id="lightbox-category" class="lightbox__category"></p>
           <h2 id="lightbox-title" class="lightbox__title"></h2>
           <p id="lightbox-description" class="lightbox__description"></p>
-          <p class="lightbox__hint">En el celular, deslizá la foto para recorrer la galería.</p>
-        </footer>
+          <p id="lightbox-hint" class="lightbox__hint">En el celular, deslizá la foto para recorrer la galería.</p>
+        </div>
       </div>
     </dialog>
 

@@ -350,31 +350,6 @@ a {
   color: var(--color-on-dark-soft);
 }
 
-/* Franja de demostración */
-
-.demo-banner {
-  background: var(--color-forest);
-  color: var(--color-on-dark);
-  font-size: var(--text-xs);
-  line-height: 1.5;
-}
-
-.demo-banner__inner {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.25rem 0.9rem;
-  padding-block: 0.7rem;
-}
-
-.demo-banner strong {
-  font-weight: var(--weight-bold);
-}
-
-.demo-banner span {
-  color: var(--color-on-dark-soft);
-}
-
 /* Portada */
 
 .hero {
@@ -3513,4 +3488,176 @@ textarea.review-form__input {
     opacity: 1;
     transform: translateY(0) scale(1);
   }
+}
+
+/* Fotos opcionales en reseñas */
+
+.review-card__photos {
+  display: grid;
+  max-width: 22rem;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.55rem;
+  margin-top: 0.25rem;
+}
+
+.review-card__photo {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xs);
+  background: var(--color-bg);
+  cursor: zoom-in;
+}
+
+.review-card__photo img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform var(--duration-base) var(--ease-out);
+}
+
+.review-card__photo:hover img {
+  transform: scale(1.035);
+}
+
+.review-form__hint {
+  color: var(--color-text-soft);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+}
+
+.review-photos__optional {
+  color: var(--color-text-soft);
+  font-weight: var(--weight-medium);
+}
+
+.review-photos__preview {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.8rem 0.65rem;
+  margin: 0;
+  padding: 0.45rem 0 0.25rem;
+  list-style: none;
+}
+
+.review-photos__item {
+  position: relative;
+  width: 5.5rem;
+  height: 5.5rem;
+  flex: none;
+}
+
+.review-photos__image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xs);
+  object-fit: cover;
+}
+
+.review-photos__remove {
+  position: absolute;
+  top: -0.55rem;
+  right: -0.55rem;
+  display: inline-flex;
+  width: 1.9rem;
+  height: 1.9rem;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 50%;
+  background: var(--color-bg);
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.review-photos__remove:hover {
+  border-color: var(--color-danger);
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+}
+
+.review-photos__picker {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 2.75rem;
+  padding: 0.35rem 0.95rem;
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius-pill);
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-bold);
+  cursor: pointer;
+  transition: background-color var(--duration-base) var(--ease-standard);
+}
+
+.review-photos__picker:hover {
+  background: var(--color-surface-strong);
+}
+
+.review-photos__picker:focus-within {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.review-photos__picker.is-disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.review-photos__picker .icon {
+  width: 1rem;
+  height: 1rem;
+}
+
+/* Ajustes de composición para fotos en reseñas */
+.reviews .section-heading h2 {
+  max-width: none;
+  text-wrap: pretty;
+}
+
+@media (max-width: 699px) {
+  .reviews .section-heading h2 {
+    font-size: clamp(2.1rem, 1.45rem + 2.5vw, 2.5rem);
+  }
+}
+
+.reviews-list {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+}
+
+.review-card:only-child {
+  max-width: 24rem;
+}
+
+.review-card__head {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 0.3rem;
+}
+
+.review-card__stars {
+  align-self: flex-start;
+}
+
+.review-photos__preview {
+  gap: 0.95rem 0.9rem;
+  padding: 0.95rem 0.15rem 0.35rem;
+}
+
+.review-photos__remove {
+  top: -0.85rem;
+  right: -0.85rem;
+  width: 2.75rem;
+  height: 2.75rem;
 }

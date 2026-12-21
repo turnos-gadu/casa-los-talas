@@ -1964,3 +1964,61 @@ select.field__control {
   flex-wrap: wrap;
   gap: var(--space-2);
 }
+
+.review-admin-card__photos {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 8.5rem), 1fr));
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+
+.review-admin-card__photo-item {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.4rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+
+.review-admin-card__photo {
+  display: block;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: calc(var(--radius-sm) - 0.2rem);
+  background: var(--color-bg);
+}
+
+.review-admin-card__photo img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform var(--duration-base) var(--ease-out);
+}
+
+.review-admin-card__photo:hover img {
+  transform: scale(1.03);
+}
+
+.review-admin-card__photo--missing {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-2);
+  border: 1px dashed var(--color-border-strong);
+  color: var(--color-text-soft);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  text-align: center;
+}
+
+.review-admin-card__photo-remove {
+  width: 100%;
+  min-height: 2.75rem;
+  justify-content: center;
+  padding: 0.35rem 0.5rem;
+  font-size: var(--text-xs);
+}

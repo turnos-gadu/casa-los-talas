@@ -1,4 +1,4 @@
-import { PHOTO_LIMITS } from "./schema.js";
+import { PHOTO_LIMITS, REVIEW_PHOTO_LIMITS } from "./schema.js";
 
 const ALLOWED = new Set(PHOTO_LIMITS.inputTypes);
 const MIME_ALIASES = new Map([
@@ -70,6 +70,20 @@ export function describeImageError(code) {
   return messages[code] ?? "No pudimos procesar la imagen. Intentá con otra foto.";
 }
 
+export function describeReviewPhotoError(code) {
+  const messages = {
+    empty: "La foto está vacía. Elegí otra imagen.",
+    type: "Formato no permitido. Elegí una foto JPEG, PNG o WebP; SVG no está permitido.",
+    mismatch: "El contenido de la foto no coincide con su tipo. Elegí otra imagen.",
+    too_large: "La foto original supera los 20 MB. Probá con una versión más liviana.",
+    too_many_pixels: "La foto tiene una resolución demasiado grande para procesarla con seguridad.",
+    decode: "No pudimos leer la foto. Puede estar dañada o no ser compatible.",
+    optimize: "No pudimos comprimir la foto por debajo de 1,5 MB. Probá con otra imagen.",
+    unreadable: "No se pudo leer el archivo seleccionado.",
+  };
+  return messages[code] ?? "No pudimos procesar la foto. Intentá con otra imagen.";
+}
+
 async function decodeImage(blob) {
   if (typeof createImageBitmap === "function") {
     try {
@@ -104,12 +118,12 @@ async function decodeImage(blob) {
   });
 }
 
-async function validateImageBeforeDecode(file) {
+async function validateImageBeforeDecode(file, limits = PHOTO_LIMITS) {
   if (!(file instanceof Blob)) return { ok: false, code: "unreadable" };
   if (file.size === 0) return { ok: false, code: "empty" };
-  if (file.size > PHOTO_LIMITS.maxInputBytes) return { ok: false, code: "too_large" };
+  if (file.size > limits.maxInputBytes) return { ok: false, code: "too_large" };
   const declared = normalizeType(file.type);
-  if (!ALLOWED.has(declared)) return { ok: false, code: "type" };
+  if (!new Set(limits.inputTypes).has(declared)) return { ok: false, code: "type" };
 
   let head;
   try {
@@ -123,8 +137,8 @@ async function validateImageBeforeDecode(file) {
   return { ok: true, mime: detected };
 }
 
-export async function validateImageFile(file) {
-  const header = await validateImageBeforeDecode(file);
+export async function validateImageFile(file, limits = PHOTO_LIMITS) {
+  const header = await validateImageBeforeDecode(file, limits);
   if (!header.ok) return header;
   let decoded;
   try {
@@ -134,7 +148,7 @@ export async function validateImageFile(file) {
   }
   try {
     if (!decoded.width || !decoded.height) return { ok: false, code: "decode" };
-    if (decoded.width * decoded.height > PHOTO_LIMITS.maxPixels) return { ok: false, code: "too_many_pixels" };
+    if (decoded.width * decoded.height > limits.maxPixels) return { ok: false, code: "too_many_pixels" };
     return { ok: true, mime: header.mime, width: decoded.width, height: decoded.height };
   } finally {
     decoded.close?.();
@@ -407,6 +421,110 @@ export async function prepareImageForUpload(file) {
       ext: outputMime === "image/webp" ? "webp" : "jpg",
       width: canvas.width,
       height: canvas.height,
+      bytes: output.size,
+    };
+  } catch {
+    return { ok: false, code: "optimize" };
+  } finally {
+    decoded.close?.();
+  }
+}
+
+/**
+ * Prepara una foto opcional de reseña: valida MIME + firma binaria, decodifica,
+ * quita metadatos al redibujar en canvas y la reduce a un máximo de 1,5 MB.
+ * La salida es WebP (o JPEG si el navegador no puede codificar WebP).
+ */
+export async function prepareReviewPhoto(file) {
+  const header = await validateImageBeforeDecode(file, REVIEW_PHOTO_LIMITS);
+  if (!header.ok) return header;
+  let decoded;
+  try {
+    decoded = await decodeImage(file);
+  } catch {
+    return { ok: false, code: "decode" };
+  }
+  try {
+    if (!decoded.width || !decoded.height) return { ok: false, code: "decode" };
+    if (decoded.width * decoded.height > REVIEW_PHOTO_LIMITS.maxPixels) return { ok: false, code: "too_many_pixels" };
+    const canvas = document.createElement("canvas");
+    const jpegCanvas = document.createElement("canvas");
+    const context = canvas.getContext("2d", { alpha: true });
+    const jpegContext = jpegCanvas.getContext("2d", { alpha: false });
+    if (!context || !jpegContext) return { ok: false, code: "optimize" };
+
+    const maxBytes = REVIEW_PHOTO_LIMITS.maxOutputBytes;
+    const sourceEdge = Math.max(decoded.width, decoded.height);
+    let edge = Math.min(REVIEW_PHOTO_LIMITS.maxEdge, sourceEdge);
+    let output = null;
+    let outputMime = "";
+    let outputWidth = 0;
+    let outputHeight = 0;
+    let webpUnavailable = false;
+
+    for (let attempt = 0; attempt < 8 && edge >= 1; attempt += 1) {
+      const scale = Math.min(1, edge / sourceEdge);
+      const width = Math.max(1, Math.round(decoded.width * scale));
+      const height = Math.max(1, Math.round(decoded.height * scale));
+
+      if (!webpUnavailable) {
+        canvas.width = width;
+        canvas.height = height;
+        context.clearRect(0, 0, width, height);
+        context.imageSmoothingEnabled = true;
+        context.imageSmoothingQuality = "high";
+        context.drawImage(decoded.source, 0, 0, width, height);
+        for (const quality of [0.84, 0.74, 0.64, 0.54, 0.44, 0.34]) {
+          const blob = await canvasToBlob(canvas, "image/webp", quality);
+          if (!blob || blob.type !== "image/webp") {
+            webpUnavailable = true;
+            break;
+          }
+          if (blob.size > 0 && blob.size <= maxBytes) {
+            output = blob;
+            outputMime = "image/webp";
+            outputWidth = width;
+            outputHeight = height;
+            break;
+          }
+        }
+      }
+
+      if (!output) {
+        jpegCanvas.width = width;
+        jpegCanvas.height = height;
+        jpegContext.fillStyle = "#f3efe6";
+        jpegContext.fillRect(0, 0, width, height);
+        jpegContext.imageSmoothingEnabled = true;
+        jpegContext.imageSmoothingQuality = "high";
+        jpegContext.drawImage(decoded.source, 0, 0, width, height);
+        for (const quality of [0.84, 0.74, 0.64, 0.54, 0.44, 0.34, 0.26]) {
+          const blob = await canvasToBlob(jpegCanvas, "image/jpeg", quality);
+          if (blob && blob.type === "image/jpeg" && blob.size > 0 && blob.size <= maxBytes) {
+            output = blob;
+            outputMime = "image/jpeg";
+            outputWidth = width;
+            outputHeight = height;
+            break;
+          }
+        }
+      }
+
+      if (output) break;
+      if (edge <= 320) break;
+      edge = Math.round(edge * 0.8);
+    }
+
+    if (!output) return { ok: false, code: "optimize" };
+    const finalBytes = new Uint8Array(await output.slice(0, 32).arrayBuffer());
+    if (sniffImageMime(finalBytes) !== outputMime) return { ok: false, code: "optimize" };
+    return {
+      ok: true,
+      blob: output,
+      mime: outputMime,
+      ext: outputMime === "image/webp" ? "webp" : "jpg",
+      width: outputWidth,
+      height: outputHeight,
       bytes: output.size,
     };
   } catch {
