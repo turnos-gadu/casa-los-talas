@@ -1,5 +1,4 @@
 import {
-  AVAILABILITY_STATUSES,
   REFERENCE_LOCATION_INTRO,
   REFERENCE_MAP_URL,
   REVIEW_PHOTOS_BUCKET,
@@ -1053,9 +1052,7 @@ function renderContact(content) {
   setupContactLinks(content);
 }
 
-const availabilityDateFormatter = new Intl.DateTimeFormat("es-AR", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 const availabilityMonthFormatter = new Intl.DateTimeFormat("es-AR", { month: "long", year: "numeric", timeZone: "UTC" });
-const availabilityStatusLabels = new Map(AVAILABILITY_STATUSES.map((status) => [status.id, status.label]));
 
 function isoDateToUtc(value) {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value ?? ""));
@@ -1065,17 +1062,345 @@ function isoDateToUtc(value) {
   return date;
 }
 
-function formatAvailabilityDate(value) {
-  const date = isoDateToUtc(value);
-  if (!date) return String(value ?? "");
-  return availabilityDateFormatter.format(date).replace(/\./g, "");
-}
-
 function formatAvailabilityMonth(value) {
   const date = isoDateToUtc(`${String(value ?? "").slice(0, 7)}-01`);
   if (!date) return String(value ?? "");
   const label = availabilityMonthFormatter.format(date);
   return label.charAt(0).toUpperCase() + label.slice(1);
+}
+
+const availabilityDayLongFormatter = new Intl.DateTimeFormat("es-AR", {
+  weekday: "long",
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+  timeZone: "UTC",
+});
+const availabilityLongDateFormatter = new Intl.DateTimeFormat("es-AR", {
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+  timeZone: "UTC",
+});
+const AVAILABILITY_WEEKDAYS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
+const availabilityCalendarState = { month: "", start: "", end: "", anchor: "", anchorActive: false };
+
+function availabilityTodayIso() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+}
+
+function isoFromUtcDate(date) {
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}-${String(date.getUTCDate()).padStart(2, "0")}`;
+}
+
+function addIsoDays(value, days) {
+  const date = isoDateToUtc(value);
+  if (!date) return "";
+  date.setUTCDate(date.getUTCDate() + days);
+  return isoFromUtcDate(date);
+}
+
+function shiftIsoMonth(value, delta) {
+  const [year, month] = String(value).split("-").map(Number);
+  return isoFromUtcDate(new Date(Date.UTC(year, month - 1 + delta, 1))).slice(0, 7);
+}
+
+function availabilityDayLabel(iso) {
+  const date = isoDateToUtc(iso);
+  return date ? availabilityDayLongFormatter.format(date) : String(iso ?? "");
+}
+
+function availabilityLongDateLabel(iso) {
+  const date = isoDateToUtc(iso);
+  return date ? availabilityLongDateFormatter.format(date) : String(iso ?? "");
+}
+
+function availabilityRangeForDate(ranges, iso) {
+  for (const range of ranges) {
+    if (range.start <= iso && iso <= range.end) return range;
+  }
+  return null;
+}
+
+function resetAvailabilityCalendarState() {
+  availabilityCalendarState.month = availabilityTodayIso().slice(0, 7);
+  availabilityCalendarState.start = "";
+  availabilityCalendarState.end = "";
+  availabilityCalendarState.anchor = "";
+  availabilityCalendarState.anchorActive = false;
+}
+
+function availabilitySelectedRange() {
+  const { start, end, anchorActive } = availabilityCalendarState;
+  if (!start || !end || anchorActive) return null;
+  return start <= end ? { start, end } : { start: end, end: start };
+}
+
+function availabilityNights(start, end) {
+  const from = isoDateToUtc(start);
+  const to = isoDateToUtc(end);
+  if (!from || !to) return 0;
+  return Math.round((to.getTime() - from.getTime()) / 86400000);
+}
+
+function availabilityRangeIsSelectable(start, end) {
+  if (!start || !end || start > end) return false;
+  const today = availabilityTodayIso();
+  const ranges = Array.isArray(state.content?.availability?.ranges) ? state.content.availability.ranges : [];
+  for (let iso = start; iso <= end; iso = addIsoDays(iso, 1)) {
+    if (iso < today) return false;
+    const range = availabilityRangeForDate(ranges, iso);
+    const status = range?.status === "occupied" ? "booked" : range?.status;
+    if (status !== "available") return false;
+  }
+  return true;
+}
+
+function availabilityCalendarDayState(ranges, iso, today) {
+  const range = availabilityRangeForDate(ranges, iso);
+  const status = range?.status === "occupied" ? "booked" : range?.status || "";
+  if (iso < today) return { status: "past", label: "fecha pasada" };
+  if (status === "available") return { status: "available", label: "disponible" };
+  if (status === "pending") return { status: "pending", label: "no disponible: pendiente" };
+  if (status === "booked") return { status: "booked", label: "no disponible: ocupado" };
+  return { status: "none", label: "sin disponibilidad informada" };
+}
+
+function renderAvailabilityCalendar({ focusIso = "", focusNav = "" } = {}) {
+  const block = document.querySelector("[data-availability-calendar]");
+  const availability = state.content?.availability;
+  if (!block || !availability || availability.enabled !== true || availability.published !== true) return;
+  const ranges = Array.isArray(availability.ranges) ? availability.ranges : [];
+  const today = availabilityTodayIso();
+  if (!/^\d{4}-\d{2}$/.test(availabilityCalendarState.month)) availabilityCalendarState.month = today.slice(0, 7);
+  const month = availabilityCalendarState.month;
+  const [year, monthNumber] = month.split("-").map(Number);
+  const firstWeekday = (new Date(Date.UTC(year, monthNumber - 1, 1)).getUTCDay() + 6) % 7;
+  const daysInMonth = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
+  const cells = Array.from({ length: firstWeekday }, () => null);
+  for (let day = 1; day <= daysInMonth; day += 1) cells.push(`${month}-${String(day).padStart(2, "0")}`);
+  while (cells.length % 7 !== 0) cells.push(null);
+  const weeks = [];
+  for (let index = 0; index < cells.length; index += 7) weeks.push(cells.slice(index, index + 7));
+  const selecting = availabilityCalendarState.anchorActive;
+  const selected = availabilitySelectedRange() || (availabilityCalendarState.start ? { start: availabilityCalendarState.start, end: availabilityCalendarState.start } : null);
+
+  function dayCell(iso) {
+    if (!iso) return el("td", { class: "availability-calendar__blank" });
+    const day = availabilityCalendarDayState(ranges, iso, today);
+    const isSelectable = day.status === "available";
+    const isSelected = Boolean(selected && selected.start <= iso && iso <= selected.end);
+    const isToday = iso === today;
+    const classes = [
+      "availability-calendar__day",
+      `availability-calendar__day--${day.status}`,
+      isSelected ? "is-selected" : "",
+      isSelected && iso === selected.start ? "is-start" : "",
+      isSelected && iso === selected.end ? "is-end" : "",
+      isToday ? "is-today" : "",
+    ];
+    const stateLabel = isToday ? `hoy, ${day.label}` : day.label;
+    return el(
+      "td",
+      {},
+      el(
+        "button",
+        {
+          type: "button",
+          class: classes,
+          "aria-label": `${availabilityDayLabel(iso)}. ${stateLabel}${isSelected ? ", seleccionado" : ""}`,
+          "aria-pressed": String(isSelected),
+          "aria-disabled": isSelectable ? null : "true",
+          "aria-current": isToday ? "date" : null,
+          tabindex: isSelectable ? "0" : "-1",
+          dataset: { availabilityDay: iso },
+        },
+        String(Number(iso.slice(8, 10))),
+      ),
+    );
+  }
+
+  let summary = "Elegí una fecha de entrada y otra de salida para consultar.";
+  let rangeLabel = "";
+  let nights = 0;
+  if (availabilityCalendarState.start) {
+    if (selecting) {
+      summary = `Entrada: ${availabilityLongDateLabel(availabilityCalendarState.start)}. Ahora elegí la fecha de salida.`;
+    } else {
+      const range = availabilitySelectedRange();
+      nights = range ? availabilityNights(range.start, range.end) : 0;
+      rangeLabel = range ? `Del ${availabilityLongDateLabel(range.start)} al ${availabilityLongDateLabel(range.end)}` : "";
+      summary = `${rangeLabel} · ${nights} ${nights === 1 ? "noche" : "noches"}`;
+    }
+  }
+
+  let cta = null;
+  if (nights > 0) {
+    const range = availabilitySelectedRange();
+    const message = `Hola, quisiera consultar disponibilidad para la casa del ${availabilityLongDateLabel(range.start)} al ${availabilityLongDateLabel(range.end)} (${nights} ${nights === 1 ? "noche" : "noches"}).`;
+    const href = whatsAppHref(state.content.contact?.whatsapp, message);
+    if (href) {
+      cta = el(
+        "a",
+        { class: "button button--accent availability__cta", href, target: "_blank", rel: "noopener noreferrer" },
+        "Consultar por WhatsApp",
+      );
+    }
+  }
+
+  setChildren(
+    block,
+    el("h3", { class: "availability__subtitle", text: "Elegí tus fechas" }),
+    el(
+      "div",
+      { class: "availability-calendar__top" },
+      el(
+        "div",
+        { class: "availability-calendar__nav", "aria-label": "Navegación por mes" },
+        el(
+          "button",
+          {
+            type: "button",
+            class: "availability-calendar__nav-button",
+            "aria-label": "Mes anterior",
+            dataset: { availabilityNav: "-1" },
+          },
+          icon("chevronLeft", { size: 18 }),
+        ),
+        el("h4", { class: "availability-calendar__month", "aria-live": "polite", text: formatAvailabilityMonth(month) }),
+        el(
+          "button",
+          {
+            type: "button",
+            class: "availability-calendar__nav-button",
+            "aria-label": "Mes siguiente",
+            dataset: { availabilityNav: "1" },
+          },
+          icon("chevronRight", { size: 18 }),
+        ),
+      ),
+      el(
+        "ul",
+        { class: "availability-calendar__legend", "aria-label": "Referencias de disponibilidad" },
+        el(
+          "li",
+          {},
+          el("span", { class: "availability-calendar__dot availability-calendar__dot--available", "aria-hidden": "true" }),
+          el("span", { text: "Disponible" }),
+        ),
+        el(
+          "li",
+          {},
+          el("span", { class: "availability-calendar__dot availability-calendar__dot--blocked", "aria-hidden": "true" }),
+          el("span", { text: "No disponible (pendiente u ocupado)" }),
+        ),
+        el(
+          "li",
+          {},
+          el("span", { class: "availability-calendar__dot availability-calendar__dot--none", "aria-hidden": "true" }),
+          el("span", { text: "Sin disponibilidad informada" }),
+        ),
+      ),
+    ),
+    el(
+      "div",
+      { class: "availability-calendar__table-wrap" },
+      el(
+        "table",
+        { class: "availability-calendar__table", "aria-label": `Calendario de ${formatAvailabilityMonth(month)}` },
+        el(
+          "thead",
+          {},
+          el(
+            "tr",
+            {},
+            ...AVAILABILITY_WEEKDAYS.map((weekday) =>
+              el("th", { scope: "col", class: "availability-calendar__weekday", text: weekday }),
+            ),
+          ),
+        ),
+        el("tbody", {}, ...weeks.map((week) => el("tr", {}, ...week.map(dayCell)))),
+      ),
+    ),
+    el("p", { class: "availability__selection", role: "status", "aria-live": "polite", text: summary }),
+    cta,
+    el("p", {
+      class: "availability__calendar-hint",
+      text: "Los días en gris no se pueden elegir. El recorrido y el tiempo exacto los confirma la anfitriona por WhatsApp.",
+    }),
+  );
+
+  const focusTarget = focusIso
+    ? block.querySelector(`[data-availability-day="${focusIso}"]`)
+    : focusNav
+      ? block.querySelector(`[data-availability-nav="${focusNav}"]`)
+      : null;
+  if (focusTarget) focusWithoutScroll(focusTarget);
+}
+
+function handleAvailabilityCalendarClick(event) {
+  const target = event.target instanceof Element ? event.target : null;
+  if (!target) return;
+  const nav = target.closest("[data-availability-nav]");
+  if (nav) {
+    const direction = Number(nav.dataset.availabilityNav);
+    if (![1, -1].includes(direction)) return;
+    availabilityCalendarState.month = shiftIsoMonth(availabilityCalendarState.month || availabilityTodayIso().slice(0, 7), direction);
+    availabilityCalendarState.start = "";
+    availabilityCalendarState.end = "";
+    availabilityCalendarState.anchor = "";
+    availabilityCalendarState.anchorActive = false;
+    renderAvailabilityCalendar({ focusNav: String(direction) });
+    return;
+  }
+  const button = target.closest("[data-availability-day]");
+  if (!button || button.getAttribute("aria-disabled") === "true") return;
+  const iso = button.dataset.availabilityDay;
+  if (!iso) return;
+  if (availabilityCalendarState.anchorActive) {
+    const start = availabilityCalendarState.anchor <= iso ? availabilityCalendarState.anchor : iso;
+    const end = availabilityCalendarState.anchor <= iso ? iso : availabilityCalendarState.anchor;
+    if (start === end) return;
+    if (!availabilityRangeIsSelectable(start, end)) {
+      announce("Ese rango incluye fechas no disponibles. Elegí otro tramo.", { tone: "error" });
+      availabilityCalendarState.anchor = iso;
+      availabilityCalendarState.start = iso;
+      availabilityCalendarState.end = iso;
+      availabilityCalendarState.anchorActive = true;
+      renderAvailabilityCalendar({ focusIso: iso });
+      return;
+    }
+    availabilityCalendarState.start = start;
+    availabilityCalendarState.end = end;
+    availabilityCalendarState.anchorActive = false;
+    renderAvailabilityCalendar({ focusIso: iso });
+    return;
+  }
+  availabilityCalendarState.anchor = iso;
+  availabilityCalendarState.start = iso;
+  availabilityCalendarState.end = iso;
+  availabilityCalendarState.anchorActive = true;
+  renderAvailabilityCalendar({ focusIso: iso });
+}
+
+function handleAvailabilityCalendarKeydown(event) {
+  const day = event.target instanceof Element ? event.target.closest("[data-availability-day]") : null;
+  if (!day) return;
+  const shifts = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
+  const shift = shifts[event.key];
+  if (!shift) return;
+  const next = addIsoDays(day.dataset.availabilityDay, shift);
+  if (!next) return;
+  event.preventDefault();
+  if (next.slice(0, 7) !== availabilityCalendarState.month) {
+    availabilityCalendarState.month = next.slice(0, 7);
+    availabilityCalendarState.start = "";
+    availabilityCalendarState.end = "";
+    availabilityCalendarState.anchor = "";
+    availabilityCalendarState.anchorActive = false;
+  }
+  renderAvailabilityCalendar({ focusIso: next });
 }
 
 function renderAvailability(content) {
@@ -1088,9 +1413,8 @@ function renderAvailability(content) {
     setChildren(root);
     return;
   }
-  section.hidden = false;
   const prices = Array.isArray(availability.prices) ? availability.prices : [];
-  const ranges = Array.isArray(availability.ranges) ? availability.ranges : [];
+  const published = availability?.published === true;
   const blocks = [];
 
   if (prices.length) {
@@ -1116,60 +1440,24 @@ function renderAvailability(content) {
     );
   }
 
-  if (ranges.length) {
-    const groups = new Map();
-    for (const range of ranges) {
-      const key = range.start.slice(0, 7);
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(range);
-    }
+  if (published) {
+    resetAvailabilityCalendarState();
     blocks.push(
-      el(
-        "div",
-        { class: "availability__block" },
-        el("h3", { class: "availability__subtitle", text: "Agenda de fechas" }),
-        el(
-          "div",
-          { class: "availability__months" },
-          ...Array.from(groups.entries()).map(([month, items]) =>
-            el(
-              "section",
-              { class: "availability__month-group", "aria-label": formatAvailabilityMonth(month) },
-              el("h4", { class: "availability__month", text: formatAvailabilityMonth(month) }),
-              el(
-                "ul",
-                { class: "availability__list" },
-                ...items.map((range) =>
-                  el(
-                    "li",
-                    { class: "availability__item" },
-                    el("span", {
-                      class: `availability__badge availability__badge--${range.status}`,
-                      text: availabilityStatusLabels.get(range.status) ?? range.status,
-                    }),
-                    el("span", { class: "availability__dates", text: formatAvailabilityDate(range.start) }),
-                    el("span", { class: "availability__dates-sep", "aria-hidden": "true", text: "→" }),
-                    el("span", { class: "availability__dates", text: formatAvailabilityDate(range.end) }),
-                    range.note ? el("span", { class: "availability__note", text: range.note }) : null,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
+      el("div", {
+        class: "availability__block availability__calendar-block",
+        "data-availability-calendar": "true",
+      }),
     );
   }
 
   if (!blocks.length) {
-    blocks.push(
-      el("p", {
-        class: "availability__empty",
-        text: "La disponibilidad se actualiza manualmente. Consultanos por WhatsApp para confirmar tus fechas.",
-      }),
-    );
+    section.hidden = true;
+    setChildren(root);
+    return;
   }
+  section.hidden = false;
   setChildren(root, ...blocks);
+  if (published) renderAvailabilityCalendar();
 }
 
 function renderVideos(content) {
@@ -2017,6 +2305,8 @@ function bindStaticUi() {
   $("#facts").addEventListener("click", handleFactDetailClick);
   document.addEventListener("pointerdown", handleFactDetailOutside);
   document.addEventListener("keydown", handleFactDetailKeydown);
+  $("#availability-content").addEventListener("click", handleAvailabilityCalendarClick);
+  $("#availability-content").addEventListener("keydown", handleAvailabilityCalendarKeydown);
   $("#gallery-prev").addEventListener("click", () => scrollGallery(-1));
   $("#gallery-next").addEventListener("click", () => scrollGallery(1));
   $("#gallery-viewport").addEventListener("scroll", onGalleryScroll, { passive: true });

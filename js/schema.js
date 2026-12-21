@@ -82,7 +82,7 @@ export const LIMITS = Object.freeze({
   routeUrl: 2048,
   availabilityNote: 120,
   maxPriceRows: 8,
-  maxAvailabilityRanges: 80,
+  maxAvailabilityRanges: 366,
   equipmentTitle: 120,
   equipmentIntro: 500,
   acSpace: 80,
@@ -126,9 +126,16 @@ export const YOUTUBE_ID_PATTERN = /^[A-Za-z0-9_-]{11}$/;
 export const YOUTUBE_HOSTS = Object.freeze(["youtu.be", "www.youtu.be", "www.youtube.com", "youtube.com", "m.youtube.com", "www.youtube-nocookie.com", "youtube-nocookie.com"]);
 export const AVAILABILITY_STATUSES = Object.freeze([
   { id: "available", label: "Disponible" },
-  { id: "occupied", label: "Ocupado" },
+  { id: "pending", label: "Pendiente / seña" },
+  { id: "booked", label: "Ocupado" },
 ]);
 export const AVAILABILITY_STATUS_IDS = Object.freeze(AVAILABILITY_STATUSES.map((status) => status.id));
+export const AVAILABILITY_LEGACY_STATUS_ALIASES = Object.freeze({ occupied: "booked" });
+
+export function normalizeAvailabilityStatus(value) {
+  const normalized = typeof value === "string" ? (AVAILABILITY_LEGACY_STATUS_ALIASES[value] ?? value) : "";
+  return AVAILABILITY_STATUS_IDS.includes(normalized) ? normalized : "available";
+}
 export const REVIEW_STATUSES = Object.freeze({
   pending: "Pendiente",
   approved: "Aprobada",
@@ -298,7 +305,7 @@ function coerceAvailabilityRanges(value, forPublic) {
       id: cleanLine(item.id, 80) || `range-${index + 1}`,
       start: cleanLine(item.start, 10),
       end: cleanLine(item.end, 10),
-      status: AVAILABILITY_STATUS_IDS.includes(item.status) ? item.status : "available",
+      status: normalizeAvailabilityStatus(item.status),
       note: cleanLine(item.note, LIMITS.availabilityNote),
     }));
   if (!forPublic) return ranges;
@@ -810,6 +817,7 @@ function coerceContent(raw, { forPublic = false } = {}) {
   const equipment = r.equipment && typeof r.equipment === "object" ? r.equipment : {};
   const location = r.location && typeof r.location === "object" ? r.location : {};
   const contact = r.contact && typeof r.contact === "object" ? r.contact : {};
+  const availability = r.availability && typeof r.availability === "object" ? r.availability : {};
 
   const hasMapInput = Object.prototype.hasOwnProperty.call(location, "mapInput");
   const rawMapInput = cleanText(location.mapInput, MAP_INPUT_MAX);
@@ -879,9 +887,10 @@ function coerceContent(raw, { forPublic = false } = {}) {
       photosEnabled: r.reviews?.photosEnabled === true,
     },
     availability: {
-      enabled: r.availability?.enabled === true,
-      prices: coerceAvailabilityPrices(r.availability?.prices, forPublic),
-      ranges: coerceAvailabilityRanges(r.availability?.ranges, forPublic),
+      enabled: availability.enabled === true,
+      published: typeof availability.published === "boolean" ? availability.published : availability.enabled === true,
+      prices: coerceAvailabilityPrices(availability.prices, forPublic),
+      ranges: coerceAvailabilityRanges(availability.ranges, forPublic),
     },
     equipment: {
       title: cleanLine(equipment.title, LIMITS.equipmentTitle),
@@ -1130,9 +1139,13 @@ export function validateContent(content) {
         if (!startOk) add(`availability.ranges.${index}.start`, `${label}: elegí una fecha de inicio válida.`);
         if (!endOk) add(`availability.ranges.${index}.end`, `${label}: elegí una fecha de fin válida.`);
         if (startOk && endOk && start > end) add(`availability.ranges.${index}.start`, `${label}: la fecha de inicio no puede ser posterior a la de fin.`);
-        if (!AVAILABILITY_STATUS_IDS.includes(status)) add(`availability.ranges.${index}.status`, `${label}: elegí “Disponible” u “Ocupado”.`);
+        if (!AVAILABILITY_STATUS_IDS.includes(status) && status !== "occupied") {
+          add(`availability.ranges.${index}.status`, `${label}: elegí “Disponible”, “Pendiente / seña” u “Ocupado”.`);
+        }
         optionalText(note, `availability.ranges.${index}.note`, `${label} · nota`, LIMITS.availabilityNote);
-        if (startOk && endOk && start <= end && AVAILABILITY_STATUS_IDS.includes(status)) validRanges.push({ index, start, end });
+        if (startOk && endOk && start <= end && (AVAILABILITY_STATUS_IDS.includes(status) || status === "occupied")) {
+          validRanges.push({ index, start, end });
+        }
       });
       for (let i = 0; i < validRanges.length; i += 1) {
         for (let j = i + 1; j < validRanges.length; j += 1) {
