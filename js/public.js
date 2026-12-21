@@ -10,7 +10,6 @@ import {
   getGalleryCategories,
   isAllowedMapEmbed,
   isAllowedMapLink,
-  isExampleWhatsApp,
   looksLikeSecretKey,
   modeLabel,
   normalizeContent,
@@ -158,8 +157,16 @@ async function loadModel(config) {
   return { kind: "ready", content, photos, isDemo: false };
 }
 
+function syncStickyHeaderOffset() {
+  const header = $("#site-header");
+  if (!header) return;
+  const height = Math.ceil(header.getBoundingClientRect().height);
+  if (height > 0) document.documentElement.style.setProperty("--site-header-height", `${height}px`);
+}
+
 function showState(kind) {
   $("#page-loader").hidden = true;
+  $("#site-header").hidden = true;
   $("#contenido").hidden = true;
   $("#site-footer").hidden = true;
   $("#whatsapp-float").hidden = true;
@@ -175,9 +182,11 @@ function showSite() {
   $("#page-loader").hidden = true;
   $("#empty-state").hidden = true;
   $("#fatal-state").hidden = true;
+  $("#site-header").hidden = false;
   $("#contenido").hidden = false;
   $("#site-footer").hidden = false;
   document.body.dataset.ready = "true";
+  syncStickyHeaderOffset();
 }
 
 function setBrand(content) {
@@ -225,10 +234,9 @@ function syncHeroCover() {
   const cover = state.photos[0];
   const primaryUrl = cover ? resolvePhotoUrl(cover, state.config) : "";
   const legacyMobileUrl = cover?.mobileDemoUrl || "";
-  // En móvil priorizamos la portada principal; el demo conserva su
-  // recorte vertical antiguo solo para escritorio, que no cambia en esta ronda.
-  const preferPrimary = globalThis.matchMedia?.("(max-width: 719.98px)").matches ?? false;
-  const coverUrl = preferPrimary ? primaryUrl || legacyMobileUrl : legacyMobileUrl || primaryUrl;
+  // La portada principal es la referencia en todos los anchos. El antiguo
+  // recorte vertical de la demo queda solo como respaldo si faltara.
+  const coverUrl = primaryUrl || legacyMobileUrl;
   const heroImage = $("#hero-image");
   const placeholder = $("#hero-cover-missing");
   if (cover && coverUrl) {
@@ -664,7 +672,8 @@ function setupContactLinks(content) {
   const tel = telHref(phone);
   const wa = whatsAppHref(contact.whatsapp, contact.whatsappMessage);
   state.hasWhatsApp = Boolean(wa);
-  state.whatsappIsExample = Boolean(wa) && (state.isDemo || isExampleWhatsApp(contact.whatsapp));
+  // En producción se respeta cualquier número válido guardado por la dueña.
+  state.whatsappIsExample = Boolean(wa) && state.isDemo;
 
   const phoneDisplay = $("#contact-phone-display");
   phoneDisplay.textContent = phone || (wa ? "Atención por WhatsApp" : "");
@@ -1686,6 +1695,11 @@ function bindStaticUi() {
   $("#gallery-next").addEventListener("click", () => scrollGallery(1));
   $("#gallery-viewport").addEventListener("scroll", onGalleryScroll, { passive: true });
   window.addEventListener("resize", debounce(updateGalleryControls, 120));
+  window.addEventListener("resize", debounce(syncStickyHeaderOffset, 120), { passive: true });
+  if ("ResizeObserver" in window) {
+    const header = $("#site-header");
+    if (header) new ResizeObserver(syncStickyHeaderOffset).observe(header);
+  }
 
   $("#contact-copy").addEventListener("click", async () => {
     const phone = state.content?.contact?.phone ?? "";

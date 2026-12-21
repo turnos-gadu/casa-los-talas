@@ -16,33 +16,33 @@
   <body class="site-body">
     <a class="skip-link" href="#contenido">Saltar al contenido</a>
 
+    <header id="site-header" class="site-header" hidden>
+      <a class="brand" href="#inicio">
+        <span class="brand__glyph" aria-hidden="true">
+          <svg viewBox="0 0 40 40" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6 34V15L20 5l14 10v19M13 34V22a7 7 0 0 1 14 0v12M20 15v7"></path>
+          </svg>
+        </span>
+        <span class="brand__text">
+          <span class="brand__name" data-brand-name>Casa Los Talas</span>
+          <span class="brand__tagline" data-brand-tagline>Alquiler temporario</span>
+        </span>
+      </a>
+      <nav class="site-nav" aria-label="Secciones de la casa">
+        <a href="#casa">La casa</a>
+        <a href="#galeria">Galería</a>
+        <a href="#equipamiento">Equipamiento</a>
+        <a href="#entorno">Entorno</a>
+        <a href="#contacto">Contacto</a>
+      </nav>
+      <button id="menu-open" class="menu-toggle" type="button" aria-haspopup="dialog" aria-controls="mobile-menu" aria-expanded="false">
+        <span>Menú</span>
+        <span class="icon-slot" data-icon="menu" aria-hidden="true"></span>
+      </button>
+    </header>
+
     <main id="contenido" class="site-main" hidden>
       <section class="hero" id="inicio" aria-labelledby="hero-title">
-        <header class="site-header">
-          <a class="brand" href="#inicio">
-            <span class="brand__glyph" aria-hidden="true">
-              <svg viewBox="0 0 40 40" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M6 34V15L20 5l14 10v19M13 34V22a7 7 0 0 1 14 0v12M20 15v7"></path>
-              </svg>
-            </span>
-            <span class="brand__text">
-              <span class="brand__name" data-brand-name>Casa Los Talas</span>
-              <span class="brand__tagline" data-brand-tagline>Alquiler temporario</span>
-            </span>
-          </a>
-          <nav class="site-nav" aria-label="Secciones de la casa">
-            <a href="#casa">La casa</a>
-            <a href="#galeria">Galería</a>
-            <a href="#equipamiento">Equipamiento</a>
-            <a href="#entorno">Entorno</a>
-            <a href="#contacto">Contacto</a>
-          </nav>
-          <button id="menu-open" class="menu-toggle" type="button" aria-haspopup="dialog" aria-controls="mobile-menu" aria-expanded="false">
-            <span>Menú</span>
-            <span class="icon-slot" data-icon="menu" aria-hidden="true"></span>
-          </button>
-        </header>
-
         <div class="hero__spread wrap">
           <div class="hero__copy">
             <p class="hero__zone">
@@ -263,7 +263,10 @@
         </nav>
       </div>
       <div class="wrap footer__bottom">
-        <p>© <span id="footer-year"></span> <span data-brand-name>Casa Los Talas</span>. Todos los derechos reservados.</p>
+        <p>
+          © <span id="footer-year"></span> <span data-brand-name>Casa Los Talas</span>. Todos los derechos reservados.
+          <span class="footer__credit">· Creado por <a href="https://www.instagram.com/jacinto.cards" target="_blank" rel="noopener noreferrer">jacinto.cards</a></span>
+        </p>
         <a href="#inicio">Volver arriba <span class="icon-slot" data-icon="arrowUp" aria-hidden="true"></span></a>
       </div>
     </footer>

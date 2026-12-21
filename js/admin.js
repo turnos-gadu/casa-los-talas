@@ -776,7 +776,7 @@ function buildPanels() {
         makeField({ label: "Título de contacto", path: "contact.title", maxlength: LIMITS.contactTitle, required: true, wide: true }),
         makeField({ label: "Introducción de contacto", path: "contact.intro", type: "textarea", rows: 3, maxlength: LIMITS.contactIntro, wide: true }),
         makeField({ label: "Teléfono para mostrar", path: "contact.phone", type: "tel", maxlength: LIMITS.phone, placeholder: "Ej.: +54 9 11 5555 0100", hint: "Acepta números, espacios, paréntesis, guiones y +. Se usa para el botón de llamada y de copiar." }),
-        makeField({ label: "WhatsApp (código de país + número)", path: "contact.whatsapp", type: "tel", maxlength: 32, placeholder: "Ej.: 5491155550100", hint: "Podés escribirlo con +, espacios o guiones: se guarda solo con dígitos, sin 0 inicial y con código de país. El enlace wa.me y el mensaje se arman automáticamente." }),
+        makeField({ label: "WhatsApp (código de país + número)", path: "contact.whatsapp", type: "tel", maxlength: 32, placeholder: "Ej.: 5491155550100", hint: "Podés escribirlo con +, espacios o guiones. Es intencional que se guarde solo con dígitos: wa.me no acepta +, espacios, guiones ni 0 inicial. El enlace y el mensaje prearmado se arman automáticamente." }),
         makeField({ label: "Mensaje prearmado de WhatsApp", path: "contact.whatsappMessage", type: "textarea", rows: 3, maxlength: LIMITS.whatsappMessage, wide: true, hint: "Es el texto que aparece listo para enviar cuando alguien toca “Consultar por WhatsApp”." }),
       ]),
     ]),
