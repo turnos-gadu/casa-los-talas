@@ -122,6 +122,7 @@ const availabilityEditor = {
   start: "",
   end: "",
   anchorActive: false,
+  editingEndpoint: "",
   pointer: null,
   note: "",
 };
@@ -654,11 +655,11 @@ const adminAvailabilityShortDateFormatter = new Intl.DateTimeFormat("es-AR", {
 });
 const ADMIN_WEEKDAYS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const ADMIN_AVAILABILITY_STATUS_LABELS = new Map(AVAILABILITY_STATUSES.map((status) => [status.id, status.label]));
+let availabilityEditorStyleSheet = null;
 
 function installAvailabilityEditorStyles() {
-  if (document.getElementById("availability-editor-styles")) return;
-  const style = el("style", { id: "availability-editor-styles" });
-  style.textContent = [
+  if (availabilityEditorStyleSheet) return;
+  const cssText = [
     ".availability-editor { display: flex; min-width: 0; flex-direction: column; gap: 1rem; }",
     ".availability-editor__head .repeater__title { margin: 0; }",
     ".availability-editor__head .repeater__desc { margin: 0.35rem 0 0; }",
@@ -682,7 +683,9 @@ function installAvailabilityEditorStyles() {
     ".availability-editor__day--pending { background: var(--color-warning-bg); color: var(--color-warning); }",
     ".availability-editor__day--booked { background: var(--color-danger-bg); color: var(--color-danger); }",
     ".availability-editor__day.is-today { border-color: var(--color-accent); }",
-    ".availability-editor__day.is-selected { box-shadow: inset 0 0 0 2px var(--color-accent); }",
+    ".availability-editor__day.is-selected { box-shadow: inset 0 0 0 1px var(--color-accent); }",
+    ".availability-editor__day.is-start, .availability-editor__day.is-end { border-color: var(--color-accent); box-shadow: inset 0 0 0 2px var(--color-accent); }",
+    ".availability-editor__day.is-editing { outline: 2px dashed var(--color-accent); outline-offset: -4px; }",
     ".availability-editor__day:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }",
     ".availability-editor__summary { margin: 0; color: var(--color-text); font-size: var(--text-sm); font-weight: var(--weight-bold); line-height: 1.5; }",
     ".availability-editor__actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.85rem 1rem; }",
@@ -699,6 +702,15 @@ function installAvailabilityEditorStyles() {
     ".availability-editor__note .field__hint { margin: 0.15rem 0 0; }",
     "@media (max-width: 480px) { .availability-editor { gap: 0.8rem; } .availability-editor__calendar { border-spacing: 0.15rem; } .availability-editor__day { min-height: 2.4rem; font-size: var(--text-xs); } .availability-editor__month { min-width: 7.5rem; font-size: 1.1rem; } }",
   ].join("\n");
+  if ("adoptedStyleSheets" in document && typeof CSSStyleSheet === "function" && "replaceSync" in CSSStyleSheet.prototype) {
+    availabilityEditorStyleSheet = new CSSStyleSheet();
+    availabilityEditorStyleSheet.replaceSync(cssText);
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, availabilityEditorStyleSheet];
+    return;
+  }
+  if (document.getElementById("availability-editor-styles")) return;
+  const style = el("style", { id: "availability-editor-styles" });
+  style.textContent = cssText;
   document.head.append(style);
 }
 
@@ -708,6 +720,7 @@ function resetAvailabilityEditor() {
   availabilityEditor.start = "";
   availabilityEditor.end = "";
   availabilityEditor.anchorActive = false;
+  availabilityEditor.editingEndpoint = "";
   availabilityEditor.pointer = null;
   availabilityEditor.note = "";
 }
@@ -774,6 +787,15 @@ function adminAvailabilityRangeAt(ranges, iso) {
 }
 
 function adminAvailabilitySelectionSummary() {
+  if (availabilityEditor.editingEndpoint) {
+    const fixed = availabilityEditor.editingEndpoint === "start" ? availabilityEditor.end : availabilityEditor.start;
+    return availabilityEditor.editingEndpoint === "start"
+      ? `Ajustando entrada: elegí una fecha anterior al ${adminAvailabilityShortDateLabel(fixed)}. Se conserva el rango actual.`
+      : `Ajustando salida: elegí una fecha posterior al ${adminAvailabilityShortDateLabel(fixed)}. Se conserva el rango actual.`;
+  }
+  if (availabilityEditor.anchorActive) {
+    return `Inicio: ${adminAvailabilityShortDateLabel(availabilityEditor.anchor)}. Tocá otro día para cerrar el rango o aplicá un estado a este día.`;
+  }
   const selection = adminAvailabilitySelection();
   if (!selection) return "Elegí un día o un rango de días para pintarlo.";
   const start = adminAvailabilityShortDateLabel(selection.start);
@@ -797,6 +819,7 @@ function clearAvailabilityEditorSelection() {
   availabilityEditor.start = "";
   availabilityEditor.end = "";
   availabilityEditor.anchorActive = false;
+  availabilityEditor.editingEndpoint = "";
   availabilityEditor.pointer = null;
   availabilityEditor.note = "";
 }
@@ -813,6 +836,13 @@ function renderAvailabilityCalendarEditor({ focusIso = "", focusMonth = "" } = {
   const daysInMonth = new Date(Date.UTC(yearValue, monthValue, 0)).getUTCDate();
   const firstWeekday = (new Date(Date.UTC(yearValue, monthValue - 1, 1)).getUTCDay() + 6) % 7;
   const selection = adminAvailabilitySelection();
+  root.dataset.selectionState = availabilityEditor.editingEndpoint
+    ? `editing-${availabilityEditor.editingEndpoint}`
+    : availabilityEditor.anchorActive
+      ? "picking"
+      : selection
+        ? "complete"
+        : "idle";
   const cells = Array.from({ length: firstWeekday }, () => null);
   for (let day = 1; day <= daysInMonth; day += 1) {
     cells.push(`${month}-${String(day).padStart(2, "0")}`);
@@ -827,15 +857,30 @@ function renderAvailabilityCalendarEditor({ focusIso = "", focusMonth = "" } = {
     const status = range ? normalizeAvailabilityStatus(range.status) : "";
     const statusLabel = range ? (ADMIN_AVAILABILITY_STATUS_LABELS.get(status) ?? "Con estado") : "Sin estado";
     const selected = Boolean(selection && selection.start <= iso && iso <= selection.end);
+    const editingThis = Boolean(
+      selected &&
+      ((availabilityEditor.editingEndpoint === "start" && iso === selection.start) ||
+        (availabilityEditor.editingEndpoint === "end" && iso === selection.end)),
+    );
     const classes = [
       "availability-editor__day",
       `availability-editor__day--${status || "none"}`,
       selected ? "is-selected" : "",
       selection && iso === selection.start ? "is-start" : "",
       selection && iso === selection.end ? "is-end" : "",
+      editingThis ? "is-editing" : "",
       iso === today ? "is-today" : "",
     ];
-    const label = `${adminAvailabilityDayLabel(iso)}. ${statusLabel}${range?.note ? `. Nota: ${range.note}` : ""}`;
+    const selectionRole = !selected
+      ? ""
+      : selection.start === selection.end
+        ? ", seleccionado"
+        : iso === selection.start
+          ? ", inicio del rango"
+          : iso === selection.end
+            ? ", fin del rango"
+            : ", dentro del rango";
+    const label = `${adminAvailabilityDayLabel(iso)}. ${statusLabel}${range?.note ? `. Nota: ${range.note}` : ""}${selectionRole}`;
     return el(
       "td",
       {},
@@ -863,7 +908,7 @@ function renderAvailabilityCalendarEditor({ focusIso = "", focusMonth = "" } = {
       el("h2", { class: "repeater__title", id: "availability-editor-title", text: "Calendario de disponibilidad" }),
       el("p", {
         class: "repeater__desc",
-        text: "Elegí un estado y tocá un día, o tocá inicio y fin para marcar un rango. También podés arrastrar con el mouse. Las notas se guardan por tramo.",
+        text: "Tocá una fecha de entrada y otra de salida; después podés ampliar o ajustar un extremo. También podés arrastrar con el mouse. Las notas se guardan por tramo.",
       }),
     ),
     el(
@@ -963,6 +1008,16 @@ function renderAvailabilityCalendarEditor({ focusIso = "", focusMonth = "" } = {
           },
           "Quitar estado",
         ),
+        el(
+          "button",
+          {
+            type: "button",
+            class: "availability-editor__state availability-editor__state--deselect",
+            dataset: { availabilityDeselect: "true" },
+            disabled: !selection,
+          },
+          "Limpiar selección",
+        ),
       ),
       el(
         "div",
@@ -991,17 +1046,79 @@ function renderAvailabilityCalendarEditor({ focusIso = "", focusMonth = "" } = {
 
 function selectAvailabilityEditorDay(iso) {
   if (!adminAvailabilityDate(iso)) return;
-  if (availabilityEditor.anchorActive) {
-    availabilityEditor.start = availabilityEditor.anchor <= iso ? availabilityEditor.anchor : iso;
-    availabilityEditor.end = availabilityEditor.anchor <= iso ? iso : availabilityEditor.anchor;
-    availabilityEditor.anchorActive = false;
-  } else {
-    availabilityEditor.anchor = iso;
-    availabilityEditor.start = iso;
-    availabilityEditor.end = iso;
-    availabilityEditor.anchorActive = true;
+  const editor = availabilityEditor;
+  editor.pointer = null;
+
+  if (editor.editingEndpoint) {
+    const editingStart = editor.editingEndpoint === "start";
+    const fixed = editingStart ? editor.end : editor.start;
+    if (editingStart ? iso >= fixed : iso <= fixed) {
+      announce(
+        editingStart
+          ? "La entrada debe ser anterior a la salida. Se conserva el rango anterior."
+          : "La salida debe ser posterior a la entrada. Se conserva el rango anterior.",
+        { tone: "error" },
+      );
+      renderAvailabilityCalendarEditor({ focusIso: iso });
+      return;
+    }
+    if (editingStart) editor.start = iso;
+    else editor.end = iso;
+    editor.anchor = "";
+    editor.anchorActive = false;
+    editor.editingEndpoint = "";
+    syncAvailabilityEditorNote();
+    renderAvailabilityCalendarEditor({ focusIso: iso });
+    return;
   }
-  availabilityEditor.pointer = null;
+
+  if (editor.anchorActive) {
+    if (iso === editor.anchor) return;
+    editor.start = editor.anchor <= iso ? editor.anchor : iso;
+    editor.end = editor.anchor <= iso ? iso : editor.anchor;
+    editor.anchorActive = false;
+    editor.editingEndpoint = "";
+    syncAvailabilityEditorNote();
+    renderAvailabilityCalendarEditor({ focusIso: iso });
+    return;
+  }
+
+  if (editor.start && editor.end) {
+    if (editor.start < editor.end && iso === editor.start) {
+      editor.editingEndpoint = "start";
+      editor.anchor = "";
+      renderAvailabilityCalendarEditor({ focusIso: iso });
+      return;
+    }
+    if (editor.start < editor.end && iso === editor.end) {
+      editor.editingEndpoint = "end";
+      editor.anchor = "";
+      renderAvailabilityCalendarEditor({ focusIso: iso });
+      return;
+    }
+    let nextStart = editor.start;
+    let nextEnd = editor.end;
+    if (iso < editor.start) nextStart = iso;
+    else if (iso > editor.end) nextEnd = iso;
+    else {
+      announce("Ese día ya está dentro del rango seleccionado. Tocá un extremo para ajustarlo o una fecha fuera para ampliarlo.");
+      return;
+    }
+    editor.start = nextStart;
+    editor.end = nextEnd;
+    editor.anchor = "";
+    editor.anchorActive = false;
+    editor.editingEndpoint = "";
+    syncAvailabilityEditorNote();
+    renderAvailabilityCalendarEditor({ focusIso: iso });
+    return;
+  }
+
+  editor.anchor = iso;
+  editor.start = iso;
+  editor.end = iso;
+  editor.anchorActive = true;
+  editor.editingEndpoint = "";
   syncAvailabilityEditorNote();
   renderAvailabilityCalendarEditor({ focusIso: iso });
 }
@@ -1060,9 +1177,9 @@ function applyAvailabilityEditorStatus(status) {
   }
   setAt(state.content, "availability.ranges", merged);
   availabilityEditor.anchor = "";
-  availabilityEditor.start = "";
-  availabilityEditor.end = "";
   availabilityEditor.anchorActive = false;
+  availabilityEditor.editingEndpoint = "";
+  availabilityEditor.pointer = null;
   availabilityEditor.note = "";
   renderAvailabilityCalendarEditor({ focusIso: selection.start });
   refreshDirtyUi();
@@ -1090,6 +1207,13 @@ function handleAvailabilityEditorClick(event) {
   }
   if (target.closest("[data-availability-clear]")) {
     applyAvailabilityEditorStatus("");
+    return;
+  }
+  if (target.closest("[data-availability-deselect]")) {
+    const focusIso = availabilityEditor.start;
+    clearAvailabilityEditorSelection();
+    renderAvailabilityCalendarEditor({ focusIso });
+    announce("Selección limpia. Podés iniciar otro tramo.");
     return;
   }
   const day = target.closest("[data-availability-day]");
@@ -1137,6 +1261,9 @@ function handleAvailabilityEditorPointerMove(event) {
     if (Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) < 6) return;
     pointer.dragging = true;
     availabilityEditor.anchorActive = false;
+    availabilityEditor.editingEndpoint = "";
+    availabilityEditor.anchor = "";
+    availabilityEditor.note = "";
     availabilityEditor.start = pointer.iso;
     availabilityEditor.end = pointer.iso;
   }
@@ -1155,6 +1282,8 @@ function handleAvailabilityEditorPointerUp(event) {
   availabilityEditor.pointer = null;
   if (pointer.dragging) {
     availabilityEditor.anchorActive = false;
+    availabilityEditor.editingEndpoint = "";
+    availabilityEditor.anchor = "";
     syncAvailabilityEditorNote();
     renderAvailabilityCalendarEditor({ focusIso: availabilityEditor.end });
     return;

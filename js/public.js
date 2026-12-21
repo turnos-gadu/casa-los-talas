@@ -1083,7 +1083,7 @@ const availabilityLongDateFormatter = new Intl.DateTimeFormat("es-AR", {
   timeZone: "UTC",
 });
 const AVAILABILITY_WEEKDAYS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
-const availabilityCalendarState = { month: "", start: "", end: "", anchor: "", anchorActive: false };
+const availabilityCalendarState = { month: "", start: "", end: "", anchor: "", anchorActive: false, editingEndpoint: "" };
 
 function availabilityTodayIso() {
   const now = new Date();
@@ -1123,17 +1123,28 @@ function availabilityRangeForDate(ranges, iso) {
   return null;
 }
 
-function resetAvailabilityCalendarState() {
-  availabilityCalendarState.month = availabilityTodayIso().slice(0, 7);
+function clearAvailabilityCalendarSelection() {
   availabilityCalendarState.start = "";
   availabilityCalendarState.end = "";
   availabilityCalendarState.anchor = "";
   availabilityCalendarState.anchorActive = false;
+  availabilityCalendarState.editingEndpoint = "";
+}
+
+function resetAvailabilityCalendarState() {
+  availabilityCalendarState.month = availabilityTodayIso().slice(0, 7);
+  clearAvailabilityCalendarSelection();
 }
 
 function availabilitySelectedRange() {
-  const { start, end, anchorActive } = availabilityCalendarState;
-  if (!start || !end || anchorActive) return null;
+  const { start, end, anchorActive, editingEndpoint } = availabilityCalendarState;
+  if (!start || !end || anchorActive || editingEndpoint) return null;
+  return start <= end ? { start, end } : { start: end, end: start };
+}
+
+function availabilityDisplayedRange() {
+  const { start, end } = availabilityCalendarState;
+  if (!start || !end) return null;
   return start <= end ? { start, end } : { start: end, end: start };
 }
 
@@ -1184,7 +1195,15 @@ function renderAvailabilityCalendar({ focusIso = "", focusNav = "" } = {}) {
   const weeks = [];
   for (let index = 0; index < cells.length; index += 7) weeks.push(cells.slice(index, index + 7));
   const selecting = availabilityCalendarState.anchorActive;
-  const selected = availabilitySelectedRange() || (availabilityCalendarState.start ? { start: availabilityCalendarState.start, end: availabilityCalendarState.start } : null);
+  const editingEndpoint = availabilityCalendarState.editingEndpoint;
+  const selected = availabilityDisplayedRange();
+  block.dataset.selectionState = editingEndpoint
+    ? `editing-${editingEndpoint}`
+    : selecting
+      ? "picking"
+      : availabilitySelectedRange()
+        ? "complete"
+        : "idle";
 
   function dayCell(iso) {
     if (!iso) return el("td", { class: "availability-calendar__blank" });
@@ -1192,15 +1211,29 @@ function renderAvailabilityCalendar({ focusIso = "", focusNav = "" } = {}) {
     const isSelectable = day.status === "available";
     const isSelected = Boolean(selected && selected.start <= iso && iso <= selected.end);
     const isToday = iso === today;
+    const editingThis = Boolean(
+      isSelected &&
+      ((editingEndpoint === "start" && iso === selected.start) || (editingEndpoint === "end" && iso === selected.end)),
+    );
     const classes = [
       "availability-calendar__day",
       `availability-calendar__day--${day.status}`,
       isSelected ? "is-selected" : "",
       isSelected && iso === selected.start ? "is-start" : "",
       isSelected && iso === selected.end ? "is-end" : "",
+      editingThis ? "is-editing" : "",
       isToday ? "is-today" : "",
     ];
     const stateLabel = isToday ? `hoy, ${day.label}` : day.label;
+    const selectionRole = !isSelected
+      ? ""
+      : selected.start === selected.end
+        ? ", seleccionado"
+        : iso === selected.start
+          ? ", inicio del rango"
+          : iso === selected.end
+            ? ", fin del rango"
+            : ", dentro del rango";
     return el(
       "td",
       {},
@@ -1209,7 +1242,7 @@ function renderAvailabilityCalendar({ focusIso = "", focusNav = "" } = {}) {
         {
           type: "button",
           class: classes,
-          "aria-label": `${availabilityDayLabel(iso)}. ${stateLabel}${isSelected ? ", seleccionado" : ""}`,
+          "aria-label": `${availabilityDayLabel(iso)}. ${stateLabel}${selectionRole}`,
           "aria-pressed": String(isSelected),
           "aria-disabled": isSelectable ? null : "true",
           "aria-current": isToday ? "date" : null,
@@ -1224,13 +1257,18 @@ function renderAvailabilityCalendar({ focusIso = "", focusNav = "" } = {}) {
   let summary = "Elegí una fecha de entrada y otra de salida para consultar.";
   let rangeLabel = "";
   let nights = 0;
-  if (availabilityCalendarState.start) {
-    if (selecting) {
-      summary = `Entrada: ${availabilityLongDateLabel(availabilityCalendarState.start)}. Ahora elegí la fecha de salida.`;
-    } else {
-      const range = availabilitySelectedRange();
-      nights = range ? availabilityNights(range.start, range.end) : 0;
-      rangeLabel = range ? `Del ${availabilityLongDateLabel(range.start)} al ${availabilityLongDateLabel(range.end)}` : "";
+  if (editingEndpoint) {
+    const fixed = editingEndpoint === "start" ? selected?.end : selected?.start;
+    summary = editingEndpoint === "start"
+      ? `Ajustando entrada: elegí una fecha anterior al ${availabilityLongDateLabel(fixed)}. Se conserva el rango actual.`
+      : `Ajustando salida: elegí una fecha posterior al ${availabilityLongDateLabel(fixed)}. Se conserva el rango actual.`;
+  } else if (selecting) {
+    summary = `Entrada: ${availabilityLongDateLabel(availabilityCalendarState.start)}. Ahora elegí la fecha de salida.`;
+  } else {
+    const range = availabilitySelectedRange();
+    if (range) {
+      nights = availabilityNights(range.start, range.end);
+      rangeLabel = `Del ${availabilityLongDateLabel(range.start)} al ${availabilityLongDateLabel(range.end)}`;
       summary = `${rangeLabel} · ${nights} ${nights === 1 ? "noche" : "noches"}`;
     }
   }
@@ -1252,6 +1290,10 @@ function renderAvailabilityCalendar({ focusIso = "", focusNav = "" } = {}) {
   setChildren(
     block,
     el("h3", { class: "availability__subtitle", text: "Elegí tus fechas" }),
+    el("p", {
+      class: "availability__calendar-instruction",
+      text: "Tocá una fecha de entrada y otra de salida; después podés ampliar o ajustar un extremo.",
+    }),
     el(
       "div",
       { class: "availability-calendar__top" },
@@ -1323,7 +1365,22 @@ function renderAvailabilityCalendar({ focusIso = "", focusNav = "" } = {}) {
         el("tbody", {}, ...weeks.map((week) => el("tr", {}, ...week.map(dayCell)))),
       ),
     ),
-    el("p", { class: "availability__selection", role: "status", "aria-live": "polite", text: summary }),
+    el(
+      "div",
+      { class: "availability__selection-row" },
+      el("p", { class: "availability__selection", role: "status", "aria-live": "polite", text: summary }),
+      selected || selecting
+        ? el(
+            "button",
+            {
+              type: "button",
+              class: "availability__clear-button",
+              dataset: { availabilityDeselect: "true" },
+            },
+            "Limpiar selección",
+          )
+        : null,
+    ),
     cta,
     el("p", {
       class: "availability__calendar-hint",
@@ -1339,6 +1396,106 @@ function renderAvailabilityCalendar({ focusIso = "", focusNav = "" } = {}) {
   if (focusTarget) focusWithoutScroll(focusTarget);
 }
 
+function selectAvailabilityCalendarDay(iso) {
+  const calendar = availabilityCalendarState;
+  if (!iso) return;
+
+  if (calendar.editingEndpoint) {
+    const editingStart = calendar.editingEndpoint === "start";
+    if (editingStart ? iso >= calendar.end : iso <= calendar.start) {
+      announce(
+        editingStart
+          ? "La entrada debe ser anterior a la salida. Se conserva el rango actual."
+          : "La salida debe ser posterior a la entrada. Se conserva el rango actual.",
+        { tone: "error" },
+      );
+      renderAvailabilityCalendar({ focusIso: iso });
+      return;
+    }
+    const start = editingStart ? iso : calendar.start;
+    const end = editingStart ? calendar.end : iso;
+    if (!availabilityRangeIsSelectable(start, end)) {
+      announce("Ese rango incluye fechas no disponibles. Se conserva el rango actual; elegí otra fecha.", { tone: "error" });
+      renderAvailabilityCalendar({ focusIso: iso });
+      return;
+    }
+    calendar.start = start;
+    calendar.end = end;
+    calendar.anchor = "";
+    calendar.anchorActive = false;
+    calendar.editingEndpoint = "";
+    renderAvailabilityCalendar({ focusIso: iso });
+    return;
+  }
+
+  if (calendar.anchorActive) {
+    if (iso === calendar.anchor) return;
+    const start = calendar.anchor <= iso ? calendar.anchor : iso;
+    const end = calendar.anchor <= iso ? iso : calendar.anchor;
+    if (!availabilityRangeIsSelectable(start, end)) {
+      announce("Ese rango incluye fechas no disponibles. Se conserva la primera fecha; elegí otro extremo.", { tone: "error" });
+      renderAvailabilityCalendar({ focusIso: iso });
+      return;
+    }
+    calendar.start = start;
+    calendar.end = end;
+    calendar.anchorActive = false;
+    calendar.editingEndpoint = "";
+    renderAvailabilityCalendar({ focusIso: iso });
+    return;
+  }
+
+  if (calendar.start && calendar.end) {
+    if (iso === calendar.start) {
+      calendar.editingEndpoint = "start";
+      calendar.anchor = "";
+      renderAvailabilityCalendar({ focusIso: iso });
+      return;
+    }
+    if (iso === calendar.end) {
+      calendar.editingEndpoint = "end";
+      calendar.anchor = "";
+      renderAvailabilityCalendar({ focusIso: iso });
+      return;
+    }
+    if (iso < calendar.start) {
+      if (!availabilityRangeIsSelectable(iso, calendar.end)) {
+        announce("Ese rango incluye fechas no disponibles. Se conserva el rango actual; elegí otra fecha.", { tone: "error" });
+        renderAvailabilityCalendar({ focusIso: iso });
+        return;
+      }
+      calendar.start = iso;
+      calendar.anchor = "";
+      calendar.anchorActive = false;
+      calendar.editingEndpoint = "";
+      renderAvailabilityCalendar({ focusIso: iso });
+      return;
+    }
+    if (iso > calendar.end) {
+      if (!availabilityRangeIsSelectable(calendar.start, iso)) {
+        announce("Ese rango incluye fechas no disponibles. Se conserva el rango actual; elegí otra fecha.", { tone: "error" });
+        renderAvailabilityCalendar({ focusIso: iso });
+        return;
+      }
+      calendar.end = iso;
+      calendar.anchor = "";
+      calendar.anchorActive = false;
+      calendar.editingEndpoint = "";
+      renderAvailabilityCalendar({ focusIso: iso });
+      return;
+    }
+    announce("Ese día ya está dentro del rango seleccionado. Tocá un extremo para ajustarlo o una fecha fuera para ampliarlo.");
+    return;
+  }
+
+  calendar.anchor = iso;
+  calendar.start = iso;
+  calendar.end = iso;
+  calendar.anchorActive = true;
+  calendar.editingEndpoint = "";
+  renderAvailabilityCalendar({ focusIso: iso });
+}
+
 function handleAvailabilityCalendarClick(event) {
   const target = event.target instanceof Element ? event.target : null;
   if (!target) return;
@@ -1347,45 +1504,36 @@ function handleAvailabilityCalendarClick(event) {
     const direction = Number(nav.dataset.availabilityNav);
     if (![1, -1].includes(direction)) return;
     availabilityCalendarState.month = shiftIsoMonth(availabilityCalendarState.month || availabilityTodayIso().slice(0, 7), direction);
-    availabilityCalendarState.start = "";
-    availabilityCalendarState.end = "";
-    availabilityCalendarState.anchor = "";
-    availabilityCalendarState.anchorActive = false;
+    clearAvailabilityCalendarSelection();
     renderAvailabilityCalendar({ focusNav: String(direction) });
+    return;
+  }
+  if (target.closest("[data-availability-deselect]")) {
+    const focusIso = availabilityCalendarState.start;
+    clearAvailabilityCalendarSelection();
+    renderAvailabilityCalendar({ focusIso });
+    announce("Selección de fechas limpia.");
     return;
   }
   const button = target.closest("[data-availability-day]");
   if (!button || button.getAttribute("aria-disabled") === "true") return;
-  const iso = button.dataset.availabilityDay;
-  if (!iso) return;
-  if (availabilityCalendarState.anchorActive) {
-    const start = availabilityCalendarState.anchor <= iso ? availabilityCalendarState.anchor : iso;
-    const end = availabilityCalendarState.anchor <= iso ? iso : availabilityCalendarState.anchor;
-    if (start === end) return;
-    if (!availabilityRangeIsSelectable(start, end)) {
-      announce("Ese rango incluye fechas no disponibles. Elegí otro tramo.", { tone: "error" });
-      availabilityCalendarState.anchor = iso;
-      availabilityCalendarState.start = iso;
-      availabilityCalendarState.end = iso;
-      availabilityCalendarState.anchorActive = true;
-      renderAvailabilityCalendar({ focusIso: iso });
-      return;
-    }
-    availabilityCalendarState.start = start;
-    availabilityCalendarState.end = end;
-    availabilityCalendarState.anchorActive = false;
-    renderAvailabilityCalendar({ focusIso: iso });
-    return;
-  }
-  availabilityCalendarState.anchor = iso;
-  availabilityCalendarState.start = iso;
-  availabilityCalendarState.end = iso;
-  availabilityCalendarState.anchorActive = true;
-  renderAvailabilityCalendar({ focusIso: iso });
+  selectAvailabilityCalendarDay(button.dataset.availabilityDay);
 }
 
 function handleAvailabilityCalendarKeydown(event) {
-  const day = event.target instanceof Element ? event.target.closest("[data-availability-day]") : null;
+  const target = event.target instanceof Element ? event.target : null;
+  if (!target) return;
+  if (event.key === "Escape" && target.closest("[data-availability-calendar]")) {
+    if (!availabilityCalendarState.start && !availabilityCalendarState.end) return;
+    event.preventDefault();
+    const day = target.closest("[data-availability-day]");
+    const focusIso = day?.dataset.availabilityDay || availabilityCalendarState.start;
+    clearAvailabilityCalendarSelection();
+    renderAvailabilityCalendar({ focusIso });
+    announce("Selección de fechas limpia.");
+    return;
+  }
+  const day = target.closest("[data-availability-day]");
   if (!day) return;
   const shifts = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
   const shift = shifts[event.key];
@@ -1395,10 +1543,7 @@ function handleAvailabilityCalendarKeydown(event) {
   event.preventDefault();
   if (next.slice(0, 7) !== availabilityCalendarState.month) {
     availabilityCalendarState.month = next.slice(0, 7);
-    availabilityCalendarState.start = "";
-    availabilityCalendarState.end = "";
-    availabilityCalendarState.anchor = "";
-    availabilityCalendarState.anchorActive = false;
+    clearAvailabilityCalendarSelection();
   }
   renderAvailabilityCalendar({ focusIso: next });
 }
