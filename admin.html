@@ -176,11 +176,26 @@
           </button>
         </header>
         <div class="photo-form__body">
-          <div id="photo-preview" class="photo-preview">
-            <img id="photo-preview-image" alt="Vista previa de la foto seleccionada" hidden>
-            <div id="photo-preview-empty" class="photo-preview__empty">
-              <span class="icon-slot" data-icon="image" aria-hidden="true"></span>
-              <p>Elegí una foto para verla acá antes de subirla.</p>
+          <div id="photo-preview" class="photo-preview" data-ready="false">
+            <div id="photo-crop-viewport" class="photo-crop__viewport" tabindex="0" role="group" aria-label="Visor de encuadre 3:4. Arrastrá la foto o usá las flechas para moverla.">
+              <canvas id="photo-crop-canvas" class="photo-crop__canvas" width="720" height="960" role="img" aria-label="Vista previa del encuadre vertical 3:4" hidden></canvas>
+              <div id="photo-preview-empty" class="photo-preview__empty">
+                <span class="icon-slot" data-icon="image" aria-hidden="true"></span>
+                <p id="photo-preview-empty-text">Elegí una foto para encuadrarla en 3:4.</p>
+              </div>
+              <span class="photo-crop__badge" aria-hidden="true">3:4</span>
+            </div>
+            <div id="photo-crop-controls" class="photo-crop__controls" hidden>
+              <div class="photo-crop__row">
+                <button id="photo-zoom-out" class="icon-button icon-button--quiet" type="button" aria-label="Alejar imagen" title="Alejar">-</button>
+                <input id="photo-zoom-slider" class="photo-crop__range" type="range" min="100" max="300" step="1" value="100" aria-label="Zoom de la foto" aria-describedby="photo-crop-hint">
+                <button id="photo-zoom-in" class="icon-button icon-button--quiet" type="button" aria-label="Acercar imagen" title="Acercar">+</button>
+                <output id="photo-zoom-value" class="photo-crop__value" for="photo-zoom-slider" aria-live="polite">100%</output>
+              </div>
+              <div class="photo-crop__row photo-crop__row--meta">
+                <p id="photo-crop-hint" class="photo-crop__hint">Arrastrá para mover. Salida vertical: 900&nbsp;×&nbsp;1200&nbsp;px.</p>
+                <button id="photo-crop-reset" class="button button--ghost button--sm photo-crop__reset" type="button">Restablecer</button>
+              </div>
             </div>
           </div>
           <div class="field">
@@ -193,7 +208,7 @@
               </button>
               <span id="photo-file-name" class="file-picker__name">Ningún archivo seleccionado</span>
             </div>
-            <p class="field__hint">JPEG, PNG, WebP o AVIF. Hasta 20 MB. Se reduce y convierte automáticamente antes de subirla. En el celular podés elegir cámara o galería.</p>
+            <p class="field__hint">JPEG, PNG, WebP o AVIF. Hasta 20 MB. Se recorta a 3:4 vertical y se exporta a 900 × 1200 px en WebP o JPEG por debajo de 5 MB. En el celular podés elegir cámara o galería.</p>
           </div>
           <div class="field">
             <label class="field__label" for="photo-category">Categoría</label>

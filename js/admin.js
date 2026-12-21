@@ -20,7 +20,15 @@ import {
 import { demoContent, demoPhotos } from "./demo.js";
 import { icon } from "./icons.js";
 import { announce, el, focusWithoutScroll, lockScroll, prefersReducedMotion, setChildren } from "./dom.js";
-import { describeImageError, prepareImageForUpload, validateImageFile } from "./images.js";
+import {
+  PHOTO_CROP,
+  clampCropState,
+  createCropSource,
+  defaultCropState,
+  describeImageError,
+  exportCroppedImage,
+  renderCropPreview,
+} from "./images.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
@@ -62,6 +70,7 @@ const state = {
   photoBusy: false,
   photoDialogBusy: false,
   photoDraft: null,
+  cropDrag: null,
   confirmAction: null,
   loginBusy: false,
 };
@@ -1170,44 +1179,202 @@ function setPhotoDialogBusy(busy) {
   save.textContent = busy ? "Procesando…" : state.photoDraft?.mode === "edit" ? "Guardar cambios" : "Agregar foto";
   $("#photo-cancel").disabled = busy;
   $("#photo-close").disabled = busy;
+  $("#photo-pick-button").disabled = busy;
   $("#photo-file").disabled = busy;
   $("#photo-category").disabled = busy;
   $("#photo-title").disabled = busy;
   $("#photo-description").disabled = busy;
+  refreshCropControls();
 }
 
-function resetPhotoDraft() {
-  if (state.photoDraft?.previewUrl) URL.revokeObjectURL(state.photoDraft.previewUrl);
-  state.photoDraft = null;
-  setPhotoError("");
-  const image = $("#photo-preview-image");
-  image.removeAttribute("src");
-  image.hidden = true;
-  $("#photo-preview-empty").hidden = false;
-}
-
-function updatePhotoPreview() {
-  const image = $("#photo-preview-image");
-  const empty = $("#photo-preview-empty");
-  let url = "";
-  if (state.photoDraft?.previewUrl) url = state.photoDraft.previewUrl;
-  else if (state.photoDraft?.mode === "edit" && state.photoDraft.existing) {
-    url = resolvePhotoUrl(state.photoDraft.existing, state.config);
+function releasePhotoSource(draft = state.photoDraft) {
+  if (!draft) return;
+  if (draft.source?.release) {
+    try {
+      draft.source.release();
+    } catch {
+      // El bitmap ya estaba liberado.
+    }
   }
-  if (url) {
-    image.src = url;
-    image.hidden = false;
-    empty.hidden = true;
+  draft.source = null;
+  draft.cropReady = false;
+}
+
+function setCropEmptyMessage(message) {
+  const node = $("#photo-preview-empty-text");
+  if (node) node.textContent = message;
+}
+
+function refreshCropControls() {
+  const draft = state.photoDraft;
+  const ready = Boolean(draft?.cropReady && draft.source);
+  const zoom = ready ? clampCropState(draft.width, draft.height, draft.crop).zoom : PHOTO_CROP.minZoom;
+  const controls = $("#photo-crop-controls");
+  if (controls) controls.hidden = !ready;
+  for (const [selector, disabled] of [
+    ["#photo-zoom-out", !ready || state.photoDialogBusy || zoom <= PHOTO_CROP.minZoom + 0.0001],
+    ["#photo-zoom-in", !ready || state.photoDialogBusy || zoom >= PHOTO_CROP.maxZoom - 0.0001],
+    ["#photo-zoom-slider", !ready || state.photoDialogBusy],
+    ["#photo-crop-reset", !ready || state.photoDialogBusy],
+  ]) {
+    const control = $(selector);
+    if (control) control.disabled = disabled;
+  }
+  const slider = $("#photo-zoom-slider");
+  const percent = Math.round(zoom * 100);
+  if (slider) {
+    slider.value = String(percent);
+    slider.setAttribute("aria-valuetext", `${percent} %`);
+  }
+  const value = $("#photo-zoom-value");
+  if (value) value.textContent = `${percent}%`;
+}
+
+function drawCropPreview() {
+  const draft = state.photoDraft;
+  const canvas = $("#photo-crop-canvas");
+  if (!canvas || !draft?.cropReady || !draft.source) return;
+  renderCropPreview(canvas, draft.source, draft.width, draft.height, draft.crop);
+}
+
+function refreshPhotoCropUi({ emptyMessage } = {}) {
+  const draft = state.photoDraft;
+  const ready = Boolean(draft?.cropReady && draft.source);
+  const wrapper = $("#photo-preview");
+  if (!wrapper) return;
+  wrapper.dataset.ready = String(ready);
+  const canvas = $("#photo-crop-canvas");
+  const empty = $("#photo-preview-empty");
+  if (ready) {
+    if (canvas) canvas.hidden = false;
+    if (empty) empty.hidden = true;
+    drawCropPreview();
   } else {
-    image.removeAttribute("src");
-    image.hidden = true;
-    empty.hidden = false;
+    if (canvas) canvas.hidden = true;
+    if (empty) empty.hidden = false;
+    if (emptyMessage) setCropEmptyMessage(emptyMessage);
   }
   const fileName = $("#photo-file-name");
   if (fileName) {
     fileName.textContent =
-      state.photoDraft?.file?.name || (state.photoDraft?.mode === "edit" ? "Conservar la foto actual" : "Ningún archivo seleccionado");
+      draft?.file?.name || (draft?.mode === "edit" ? "Conservar la foto actual" : "Ningún archivo seleccionado");
   }
+  refreshCropControls();
+}
+
+function resetPhotoDraft() {
+  photoFileSequence += 1;
+  releasePhotoSource(state.photoDraft);
+  state.photoDraft = null;
+  state.cropDrag = null;
+  setPhotoError("");
+  const viewport = $("#photo-crop-viewport");
+  if (viewport) viewport.classList.remove("is-dragging");
+  const wrapper = $("#photo-preview");
+  if (wrapper) wrapper.dataset.ready = "false";
+  const canvas = $("#photo-crop-canvas");
+  if (canvas) {
+    canvas.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
+    canvas.hidden = true;
+  }
+  const empty = $("#photo-preview-empty");
+  if (empty) empty.hidden = false;
+  setCropEmptyMessage("Elegí una foto para encuadrarla en 3:4.");
+  const controls = $("#photo-crop-controls");
+  if (controls) controls.hidden = true;
+}
+
+function applyPhotoCropChange(nextCrop) {
+  const draft = state.photoDraft;
+  if (!draft?.cropReady || !draft.source || state.photoDialogBusy) return;
+  draft.crop = clampCropState(draft.width, draft.height, { ...draft.crop, ...nextCrop });
+  refreshPhotoCropUi();
+}
+
+function resetPhotoCropTransform() {
+  applyPhotoCropChange(defaultCropState());
+}
+
+function changePhotoCropZoom(direction) {
+  const draft = state.photoDraft;
+  if (!draft?.cropReady) return;
+  const next = Math.round((draft.crop.zoom + direction * PHOTO_CROP.zoomStep) * 100) / 100;
+  applyPhotoCropChange({ zoom: next });
+}
+
+function handlePhotoCropPointerDown(event) {
+  const draft = state.photoDraft;
+  const viewport = $("#photo-crop-viewport");
+  if (!viewport || !draft?.cropReady || state.photoDialogBusy) return;
+  if (event.pointerType === "mouse" && event.button !== 0) return;
+  if (!event.isPrimary) return;
+  event.preventDefault();
+  state.cropDrag = {
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    originX: draft.crop.offsetX,
+    originY: draft.crop.offsetY,
+  };
+  try {
+    viewport.setPointerCapture(event.pointerId);
+  } catch {
+    // La captura es opcional; los eventos siguen llegando al visor.
+  }
+  viewport.classList.add("is-dragging");
+  focusWithoutScroll(viewport);
+}
+
+function handlePhotoCropPointerMove(event) {
+  const drag = state.cropDrag;
+  const draft = state.photoDraft;
+  const viewport = $("#photo-crop-viewport");
+  if (!drag || !draft?.cropReady || !viewport || drag.pointerId !== event.pointerId) return;
+  event.preventDefault();
+  const rect = viewport.getBoundingClientRect();
+  if (!rect.width) return;
+  const factor = PHOTO_CROP.outputWidth / rect.width;
+  const next = clampCropState(draft.width, draft.height, {
+    zoom: draft.crop.zoom,
+    offsetX: drag.originX + (event.clientX - drag.startX) * factor,
+    offsetY: drag.originY + (event.clientY - drag.startY) * factor,
+  });
+  if (next.offsetX === draft.crop.offsetX && next.offsetY === draft.crop.offsetY) return;
+  draft.crop = next;
+  drawCropPreview();
+  refreshCropControls();
+}
+
+function finishPhotoCropDrag(event) {
+  const drag = state.cropDrag;
+  const viewport = $("#photo-crop-viewport");
+  if (!drag || (event && event.pointerId !== drag.pointerId)) return;
+  state.cropDrag = null;
+  if (viewport) {
+    viewport.classList.remove("is-dragging");
+    if (event?.type !== "lostpointercapture") {
+      try {
+        viewport.releasePointerCapture(event.pointerId);
+      } catch {
+        // Sin captura activa.
+      }
+    }
+  }
+}
+
+function handlePhotoCropKeyDown(event) {
+  const draft = state.photoDraft;
+  if (!draft?.cropReady || state.photoDialogBusy) return;
+  const step = 30;
+  let offsetX = draft.crop.offsetX;
+  let offsetY = draft.crop.offsetY;
+  if (event.key === "ArrowLeft") offsetX -= step;
+  else if (event.key === "ArrowRight") offsetX += step;
+  else if (event.key === "ArrowUp") offsetY -= step;
+  else if (event.key === "ArrowDown") offsetY += step;
+  else return;
+  event.preventDefault();
+  applyPhotoCropChange({ offsetX, offsetY });
 }
 
 function openPhotoDialog(mode, photoId = null) {
@@ -1219,7 +1386,18 @@ function openPhotoDialog(mode, photoId = null) {
     return;
   }
   resetPhotoDraft();
-  state.photoDraft = { mode, id: existing?.id ?? null, existing, file: null, previewUrl: "" };
+  state.photoDraft = {
+    mode,
+    id: existing?.id ?? null,
+    existing,
+    file: null,
+    source: null,
+    width: 0,
+    height: 0,
+    cropReady: false,
+    cropError: false,
+    crop: defaultCropState(),
+  };
   photoFileSequence += 1;
   $("#photo-form").reset();
   $("#photo-category").value = existing?.category ?? CATEGORY_IDS[0];
@@ -1229,12 +1407,14 @@ function openPhotoDialog(mode, photoId = null) {
   $("#photo-save").textContent = mode === "edit" ? "Guardar cambios" : "Agregar foto";
   const deleteButton = $("#photo-delete");
   if (deleteButton) deleteButton.hidden = mode !== "edit";
-  updatePhotoPreview();
+  setPhotoError("");
+  refreshPhotoCropUi({ emptyMessage: mode === "edit" ? "Cargando la foto actual…" : "Elegí una foto para encuadrarla en 3:4." });
   const dialog = $("#photo-dialog");
   if (!dialog.open) dialog.showModal();
   lockScroll(true);
+  if (mode === "edit" && existing) void loadExistingPhotoIntoDraft(state.photoDraft);
   window.requestAnimationFrame(() => {
-    focusWithoutScroll(mode === "edit" ? $("#photo-title") : $("#photo-file"));
+    focusWithoutScroll(mode === "edit" ? $("#photo-title") : $("#photo-pick-button"));
   });
 }
 
@@ -1244,39 +1424,78 @@ function requestClosePhotoDialog() {
   if (dialog.open) dialog.close();
 }
 
-function clearPhotoFile() {
-  photoFileSequence += 1;
-  if (state.photoDraft) {
-    if (state.photoDraft.previewUrl) URL.revokeObjectURL(state.photoDraft.previewUrl);
-    state.photoDraft.file = null;
-    state.photoDraft.previewUrl = "";
-  }
-  $("#photo-file").value = "";
-  updatePhotoPreview();
-}
-
 async function handlePhotoFileChange() {
   setPhotoError("");
   const input = $("#photo-file");
   const file = input.files?.[0] ?? null;
-  if (!file) {
-    clearPhotoFile();
-    return;
-  }
+  if (!file) return;
+  const draft = state.photoDraft;
+  if (!draft) return;
   const token = ++photoFileSequence;
-  const validation = await validateImageFile(file);
-  if (token !== photoFileSequence) return;
-  if (!validation.ok) {
-    clearPhotoFile();
-    showPhotoError(describeImageError(validation.code));
-    $("#photo-file").focus();
+  const loaded = await createCropSource(file);
+  if (token !== photoFileSequence) {
+    loaded.release?.();
     return;
   }
-  if (!state.photoDraft) return;
-  if (state.photoDraft.previewUrl) URL.revokeObjectURL(state.photoDraft.previewUrl);
-  state.photoDraft.file = file;
-  state.photoDraft.previewUrl = URL.createObjectURL(file);
-  updatePhotoPreview();
+  if (!loaded.ok) {
+    loaded.release?.();
+    input.value = "";
+    showPhotoError(describeImageError(loaded.code));
+    $("#photo-pick-button").focus();
+    return;
+  }
+  if (state.photoDraft !== draft) {
+    loaded.release?.();
+    return;
+  }
+  releasePhotoSource(draft);
+  draft.file = file;
+  draft.source = loaded.source;
+  draft.width = loaded.width;
+  draft.height = loaded.height;
+  draft.cropReady = true;
+  draft.cropError = false;
+  draft.crop = defaultCropState();
+  refreshPhotoCropUi();
+  setPhotoError("");
+}
+
+async function loadExistingPhotoIntoDraft(draft) {
+  const url = resolvePhotoUrl(draft.existing, state.config);
+  if (!url) {
+    if (state.photoDraft !== draft) return;
+    draft.cropError = true;
+    refreshPhotoCropUi({ emptyMessage: "No pudimos cargar la foto actual. Probá elegir una nueva." });
+    showPhotoError("No pudimos cargar la foto actual para encuadrarla. Probá eligiendo una imagen nueva.");
+    return;
+  }
+  try {
+    const response = await fetch(url, { cache: "no-store", credentials: "omit" });
+    if (!response.ok) throw new Error("fetch");
+    const loaded = await createCropSource(await response.blob());
+    if (state.photoDraft !== draft || draft.source) {
+      loaded.release?.();
+      return;
+    }
+    if (!loaded.ok) {
+      draft.cropError = true;
+      refreshPhotoCropUi({ emptyMessage: "No pudimos preparar la foto actual. Probá elegir una nueva." });
+      showPhotoError("No pudimos preparar la foto actual para encuadrarla. Probá eligiendo una imagen nueva.");
+      return;
+    }
+    draft.source = loaded.source;
+    draft.width = loaded.width;
+    draft.height = loaded.height;
+    draft.cropReady = true;
+    draft.cropError = false;
+    draft.crop = defaultCropState();
+    refreshPhotoCropUi();
+  } catch {
+    if (state.photoDraft !== draft) return;
+    draft.cropError = true;
+    refreshPhotoCropUi({ emptyMessage: "No pudimos cargar la foto actual. Probá elegir una nueva." });
+    showPhotoError("No pudimos cargar la foto actual para encuadrarla. Probá eligiendo una imagen nueva.");
+  }
 }
 
 function newStoragePath(extension) {
@@ -1344,11 +1563,21 @@ async function handlePhotoSubmit(event) {
   const category = $("#photo-category").value;
   const title = cleanLine($("#photo-title").value, LIMITS.photoTitle);
   const description = cleanText($("#photo-description").value, LIMITS.photoDescription);
-  const file = draft.file;
 
-  if (draft.mode === "add" && !file) {
-    showPhotoError("Elegí una imagen JPEG, PNG, WebP o AVIF para agregar.");
-    $("#photo-file").focus();
+  if (draft.mode === "add" && !draft.file) {
+    showPhotoError("Elegí una imagen JPEG, PNG, WebP o AVIF para encuadrarla en 3:4.");
+    $("#photo-pick-button").focus();
+    return;
+  }
+  if (!draft.cropReady || !draft.source) {
+    const message =
+      draft.mode === "edit"
+        ? draft.cropError
+          ? "No pudimos cargar la foto actual para editarla. Elegí una imagen nueva para continuar."
+          : "Esperá a que termine de cargar la foto actual para encuadrarla."
+        : "Elegí una foto para encuadrarla en 3:4.";
+    showPhotoError(message);
+    if (draft.mode === "add" || draft.cropError) $("#photo-pick-button").focus();
     return;
   }
   if (!CATEGORY_IDS.includes(category)) {
@@ -1378,15 +1607,15 @@ async function handlePhotoSubmit(event) {
   }
 
   setPhotoDialogBusy(true);
-  let prepared = null;
   let cleanupFailed = false;
   try {
-    if (file) {
-      prepared = await prepareImageForUpload(file);
-      if (!prepared.ok) {
-        showPhotoError(describeImageError(prepared.code));
-        return;
-      }
+    const prepared = await exportCroppedImage(draft.source, draft.width, draft.height, draft.crop);
+    if (!prepared.ok) {
+      showPhotoError(describeImageError(prepared.code));
+      return;
+    }
+    if (prepared.width !== PHOTO_CROP.outputWidth || prepared.height !== PHOTO_CROP.outputHeight) {
+      throw Object.assign(new Error("crop_dimensions"), { code: "crop" });
     }
 
     if (draft.mode === "add") {
@@ -1437,18 +1666,16 @@ async function handlePhotoSubmit(event) {
       existing.category = category;
       existing.title = title;
       existing.description = description;
-      if (prepared) {
-        const previousUrl = existing.demoUrl;
-        const objectUrl = URL.createObjectURL(prepared.blob);
-        demoBlobUrls.add(objectUrl);
-        existing.demoUrl = objectUrl;
-        existing.storage_path = "";
-        if (previousUrl?.startsWith("blob:")) {
-          URL.revokeObjectURL(previousUrl);
-          demoBlobUrls.delete(previousUrl);
-        }
+      const previousUrl = existing.demoUrl;
+      const objectUrl = URL.createObjectURL(prepared.blob);
+      demoBlobUrls.add(objectUrl);
+      existing.demoUrl = objectUrl;
+      existing.storage_path = "";
+      if (previousUrl?.startsWith("blob:")) {
+        URL.revokeObjectURL(previousUrl);
+        demoBlobUrls.delete(previousUrl);
       }
-    } else if (prepared) {
+    } else {
       const path = await uploadPreparedPhoto(prepared);
       const previousPath = existing.storage_path;
       const { data: updated, error } = await state.client
@@ -1467,17 +1694,6 @@ async function handlePhotoSubmit(event) {
       if (previousPath && previousPath !== path) {
         cleanupFailed = !(await removeStoredPhotos([previousPath]));
       }
-    } else {
-      const { data: updated, error } = await state.client
-        .from("photos")
-        .update({ category, title, description })
-        .eq("id", existing.id)
-        .select("id,storage_path,category,title,description,sort_order,created_at")
-        .single();
-      if (error || !updated) throw Object.assign(new Error("update"), { code: "update_record" });
-      const photo = normalizePhotoRow(updated);
-      if (!photo) throw Object.assign(new Error("update"), { code: "update_record" });
-      Object.assign(existing, photo);
     }
 
     renderPhotoManager();
@@ -1491,7 +1707,11 @@ async function handlePhotoSubmit(event) {
       announce(state.demo ? "Cambios de la foto aplicados en la demostración." : "Foto actualizada. La landing ya muestra los cambios al recargar.", { timeout: 4200 });
     }
   } catch (error) {
-    showPhotoError(photoErrorMessage(error));
+    showPhotoError(
+      error?.code === "crop"
+        ? "No pudimos generar el recorte vertical 3:4. Probá con otra imagen."
+        : photoErrorMessage(error),
+    );
   } finally {
     setPhotoDialogBusy(false);
   }
@@ -1603,6 +1823,19 @@ function bindPhotoDialog() {
   $("#photo-pick-button").addEventListener("click", () => {
     if (!state.photoDialogBusy) $("#photo-file").click();
   });
+  const viewport = $("#photo-crop-viewport");
+  viewport.addEventListener("pointerdown", handlePhotoCropPointerDown);
+  viewport.addEventListener("pointermove", handlePhotoCropPointerMove);
+  viewport.addEventListener("pointerup", finishPhotoCropDrag);
+  viewport.addEventListener("pointercancel", finishPhotoCropDrag);
+  viewport.addEventListener("lostpointercapture", finishPhotoCropDrag);
+  viewport.addEventListener("keydown", handlePhotoCropKeyDown);
+  $("#photo-zoom-out").addEventListener("click", () => changePhotoCropZoom(-1));
+  $("#photo-zoom-in").addEventListener("click", () => changePhotoCropZoom(1));
+  $("#photo-zoom-slider").addEventListener("input", (event) => {
+    applyPhotoCropChange({ zoom: Number(event.currentTarget.value) / 100 });
+  });
+  $("#photo-crop-reset").addEventListener("click", resetPhotoCropTransform);
   $("#photo-form").addEventListener("submit", handlePhotoSubmit);
   $("#photo-file").addEventListener("change", handlePhotoFileChange);
   $("#photo-delete").addEventListener("click", () => {

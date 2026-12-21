@@ -6,6 +6,18 @@ const MIME_ALIASES = new Map([
   ["image/pjpeg", "image/jpeg"],
 ]);
 
+/** Encuadre vertical fijo del editor y de la exportación. */
+export const PHOTO_CROP = Object.freeze({
+  aspect: 3 / 4,
+  outputWidth: 900,
+  outputHeight: 1200,
+  minZoom: 1,
+  maxZoom: 3,
+  zoomStep: 0.1,
+  previewWidth: 720,
+  previewHeight: 960,
+});
+
 function normalizeType(type) {
   const clean = String(type ?? "").toLowerCase().split(";")[0].trim();
   return MIME_ALIASES.get(clean) ?? clean;
@@ -90,7 +102,7 @@ async function decodeImage(blob) {
   });
 }
 
-export async function validateImageFile(file) {
+async function validateImageBeforeDecode(file) {
   if (!(file instanceof Blob)) return { ok: false, code: "unreadable" };
   if (file.size === 0) return { ok: false, code: "empty" };
   if (file.size > PHOTO_LIMITS.maxInputBytes) return { ok: false, code: "too_large" };
@@ -106,7 +118,12 @@ export async function validateImageFile(file) {
   const detected = sniffImageMime(head);
   if (!detected) return { ok: false, code: "mismatch" };
   if (detected !== declared) return { ok: false, code: "mismatch" };
+  return { ok: true, mime: detected };
+}
 
+export async function validateImageFile(file) {
+  const header = await validateImageBeforeDecode(file);
+  if (!header.ok) return header;
   let decoded;
   try {
     decoded = await decodeImage(file);
@@ -116,14 +133,181 @@ export async function validateImageFile(file) {
   try {
     if (!decoded.width || !decoded.height) return { ok: false, code: "decode" };
     if (decoded.width * decoded.height > PHOTO_LIMITS.maxPixels) return { ok: false, code: "too_many_pixels" };
-    return { ok: true, mime: detected, width: decoded.width, height: decoded.height };
+    return { ok: true, mime: header.mime, width: decoded.width, height: decoded.height };
   } finally {
     decoded.close?.();
   }
 }
 
+/**
+ * Valida y entrega una fuente viva para el editor de recorte.
+ * Quien la recibe debe llamar a release() al cerrar el diálogo o reemplazar la foto.
+ */
+export async function createCropSource(blob) {
+  const header = await validateImageBeforeDecode(blob);
+  if (!header.ok) return header;
+  let decoded;
+  try {
+    decoded = await decodeImage(blob);
+  } catch {
+    return { ok: false, code: "decode" };
+  }
+  if (!decoded.width || !decoded.height) {
+    decoded.close?.();
+    return { ok: false, code: "decode" };
+  }
+  if (decoded.width * decoded.height > PHOTO_LIMITS.maxPixels) {
+    decoded.close?.();
+    return { ok: false, code: "too_many_pixels" };
+  }
+  return {
+    ok: true,
+    mime: header.mime,
+    source: decoded.source,
+    width: decoded.width,
+    height: decoded.height,
+    release: () => decoded.close?.(),
+  };
+}
+
+export function defaultCropState() {
+  return { zoom: PHOTO_CROP.minZoom, offsetX: 0, offsetY: 0 };
+}
+
+function finiteNumber(value, fallback) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : fallback;
+}
+
+/**
+ * Coordenadas del recorte en píxeles del marco de salida (900×1200).
+ * Los desplazamientos son relativos al centro y nunca dejan huecos:
+ * en zoom 1 la imagen siempre cubre el marco completo.
+ */
+export function getCropMetrics(imageWidth, imageHeight, crop = {}) {
+  const sourceWidth = Math.max(1, finiteNumber(imageWidth, 1));
+  const sourceHeight = Math.max(1, finiteNumber(imageHeight, 1));
+  const frameWidth = PHOTO_CROP.outputWidth;
+  const frameHeight = PHOTO_CROP.outputHeight;
+  const zoom = Math.min(PHOTO_CROP.maxZoom, Math.max(PHOTO_CROP.minZoom, finiteNumber(crop.zoom, 1)));
+  const baseScale = Math.max(frameWidth / sourceWidth, frameHeight / sourceHeight);
+  const drawWidth = sourceWidth * baseScale * zoom;
+  const drawHeight = sourceHeight * baseScale * zoom;
+  const maxOffsetX = Math.max(0, (drawWidth - frameWidth) / 2);
+  const maxOffsetY = Math.max(0, (drawHeight - frameHeight) / 2);
+  const rawOffsetX = Math.min(maxOffsetX, Math.max(-maxOffsetX, finiteNumber(crop.offsetX, 0)));
+  const rawOffsetY = Math.min(maxOffsetY, Math.max(-maxOffsetY, finiteNumber(crop.offsetY, 0)));
+  const offsetX = rawOffsetX === 0 ? 0 : rawOffsetX;
+  const offsetY = rawOffsetY === 0 ? 0 : rawOffsetY;
+  const rawDrawX = (frameWidth - drawWidth) / 2 + offsetX;
+  const rawDrawY = (frameHeight - drawHeight) / 2 + offsetY;
+
+  return {
+    zoom,
+    offsetX,
+    offsetY,
+    drawX: rawDrawX === 0 ? 0 : rawDrawX,
+    drawY: rawDrawY === 0 ? 0 : rawDrawY,
+    drawWidth,
+    drawHeight,
+    maxOffsetX,
+    maxOffsetY,
+  };
+}
+
+export function clampCropState(imageWidth, imageHeight, crop = {}) {
+  const metrics = getCropMetrics(imageWidth, imageHeight, crop);
+  return { zoom: metrics.zoom, offsetX: metrics.offsetX, offsetY: metrics.offsetY };
+}
+
+export function drawCroppedImage(context, source, imageWidth, imageHeight, crop, canvasWidth, canvasHeight) {
+  const metrics = getCropMetrics(imageWidth, imageHeight, crop);
+  const scaleX = canvasWidth / PHOTO_CROP.outputWidth;
+  const scaleY = canvasHeight / PHOTO_CROP.outputHeight;
+  context.save();
+  context.beginPath();
+  context.rect(0, 0, canvasWidth, canvasHeight);
+  context.clip();
+  context.imageSmoothingEnabled = true;
+  context.imageSmoothingQuality = "high";
+  context.drawImage(
+    source,
+    metrics.drawX * scaleX,
+    metrics.drawY * scaleY,
+    metrics.drawWidth * scaleX,
+    metrics.drawHeight * scaleY,
+  );
+  context.restore();
+}
+
+export function renderCropPreview(canvas, source, imageWidth, imageHeight, crop) {
+  if (!canvas || !source) return false;
+  if (canvas.width !== PHOTO_CROP.previewWidth) canvas.width = PHOTO_CROP.previewWidth;
+  if (canvas.height !== PHOTO_CROP.previewHeight) canvas.height = PHOTO_CROP.previewHeight;
+  const context = canvas.getContext("2d", { alpha: true });
+  if (!context) return false;
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  drawCroppedImage(context, source, imageWidth, imageHeight, crop, canvas.width, canvas.height);
+  return true;
+}
+
 function canvasToBlob(canvas, mime, quality) {
   return new Promise((resolve) => canvas.toBlob(resolve, mime, quality));
+}
+
+export async function exportCroppedImage(source, imageWidth, imageHeight, crop) {
+  const { outputWidth: width, outputHeight: height } = PHOTO_CROP;
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d", { alpha: true });
+  if (!context) return { ok: false, code: "optimize" };
+  drawCroppedImage(context, source, imageWidth, imageHeight, crop, width, height);
+
+  let output = null;
+  let outputMime = "image/webp";
+  const webpQualities = [0.84, 0.76, 0.68, 0.6, 0.52, 0.44, 0.36];
+  for (const quality of webpQualities) {
+    const blob = await canvasToBlob(canvas, "image/webp", quality);
+    if (!blob || blob.type !== "image/webp") break;
+    if (blob.size > 0 && blob.size <= PHOTO_LIMITS.maxOutputBytes) {
+      output = blob;
+      outputMime = "image/webp";
+      break;
+    }
+  }
+
+  if (!output) {
+    const jpegCanvas = document.createElement("canvas");
+    jpegCanvas.width = width;
+    jpegCanvas.height = height;
+    const jpegContext = jpegCanvas.getContext("2d", { alpha: false });
+    if (!jpegContext) return { ok: false, code: "optimize" };
+    jpegContext.fillStyle = "#FAF9F6";
+    jpegContext.fillRect(0, 0, width, height);
+    drawCroppedImage(jpegContext, source, imageWidth, imageHeight, crop, width, height);
+    for (const quality of [0.84, 0.74, 0.64, 0.54, 0.44, 0.34]) {
+      const blob = await canvasToBlob(jpegCanvas, "image/jpeg", quality);
+      if (blob && blob.type === "image/jpeg" && blob.size > 0 && blob.size <= PHOTO_LIMITS.maxOutputBytes) {
+        output = blob;
+        outputMime = "image/jpeg";
+        break;
+      }
+    }
+  }
+
+  if (!output) return { ok: false, code: "optimize" };
+  const bytes = new Uint8Array(await output.slice(0, 32).arrayBuffer());
+  if (sniffImageMime(bytes) !== outputMime) return { ok: false, code: "optimize" };
+  return {
+    ok: true,
+    blob: output,
+    mime: outputMime,
+    ext: outputMime === "image/webp" ? "webp" : "jpg",
+    width,
+    height,
+    bytes: output.size,
+  };
 }
 
 /**
