@@ -26,6 +26,19 @@ export const AC_MODES = Object.freeze([
   { id: "calor", label: "Solo calor" },
 ]);
 export const AC_MODE_IDS = Object.freeze(AC_MODES.map((mode) => mode.id));
+export const FACT_ICON_OPTIONS = Object.freeze([
+  { id: "bed", label: "Cama" },
+  { id: "bath", label: "Baño" },
+  { id: "home", label: "Casa" },
+  { id: "car", label: "Cochera" },
+  { id: "ruler", label: "Metros cuadrados" },
+  { id: "pool", label: "Piscina" },
+  { id: "snow", label: "Frío / aire acondicionado" },
+  { id: "sun", label: "Sol / exterior" },
+  { id: "check", label: "Incluido" },
+  { id: "info", label: "Información" },
+]);
+export const FACT_ICON_IDS = Object.freeze(FACT_ICON_OPTIONS.map((option) => option.id));
 
 export const MAX_PHOTOS = 60;
 export const CONTENT_MAX_BYTES = 524288;
@@ -46,6 +59,7 @@ export const LIMITS = Object.freeze({
   priceAmount: 60,
   pricePeriod: 40,
   priceNote: 120,
+  factLabel: 80,
   aboutTitle: 120,
   aboutBody: 1600,
   galleryTitle: 120,
@@ -742,6 +756,38 @@ function listOfObjects(value) {
   return Array.isArray(value) ? value.filter((item) => item && typeof item === "object" && !Array.isArray(item)) : [];
 }
 
+function legacyFactItems(facts) {
+  const countLabel = (value, singular, plural) => `${value === 1 ? singular : plural}: ${formatNumber(value)}`;
+  return [
+    { id: "bedrooms", icon: "bed", label: countLabel(facts.bedrooms, "Dormitorio", "Dormitorios") },
+    { id: "bathrooms", icon: "bath", label: countLabel(facts.bathrooms, "Baño", "Baños") },
+    { id: "rooms", icon: "home", label: countLabel(facts.rooms, "Ambiente", "Ambientes") },
+    { id: "parking", icon: "car", label: countLabel(facts.parking, "Cochera", "Cocheras") },
+    { id: "areaM2", icon: "ruler", label: `Superficie: ${formatNumber(facts.areaM2)} m²` },
+  ];
+}
+
+export function normalizeFactItems(value) {
+  const seen = new Set();
+  return listOfObjects(value)
+    .slice(0, LIMITS.maxListItems)
+    .map((item, index) => {
+      const baseId = cleanLine(item.id, 80) || `fact-${index + 1}`;
+      let id = baseId;
+      let suffix = 2;
+      while (seen.has(id)) {
+        id = `${baseId}-${suffix}`;
+        suffix += 1;
+      }
+      seen.add(id);
+      return {
+        id,
+        icon: FACT_ICON_IDS.includes(item.icon) ? item.icon : "info",
+        label: cleanLine(item.label, LIMITS.factLabel),
+      };
+    });
+}
+
 function coerceContent(raw, { forPublic = false } = {}) {
   const r = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
   const brand = r.brand && typeof r.brand === "object" ? r.brand : {};
@@ -767,6 +813,14 @@ function coerceContent(raw, { forPublic = false } = {}) {
         detail: cleanText(item.detail, LIMITS.itemDetail),
       }));
 
+  const normalizedFacts = {
+    bedrooms: boundedInt(facts.bedrooms, 0, 30, 0),
+    bathrooms: boundedInt(facts.bathrooms, 0, 30, 0),
+    rooms: boundedInt(facts.rooms, 0, 60, 0),
+    parking: boundedInt(facts.parking, 0, 20, 0),
+    areaM2: boundedInt(facts.areaM2, 0, 5000, 0),
+  };
+
   return {
     meta: { isDemo: r.meta?.isDemo === true },
     brand: {
@@ -783,11 +837,8 @@ function coerceContent(raw, { forPublic = false } = {}) {
       priceNote: cleanLine(hero.priceNote, LIMITS.priceNote),
     },
     facts: {
-      bedrooms: boundedInt(facts.bedrooms, 0, 30, 0),
-      bathrooms: boundedInt(facts.bathrooms, 0, 30, 0),
-      rooms: boundedInt(facts.rooms, 0, 60, 0),
-      parking: boundedInt(facts.parking, 0, 20, 0),
-      areaM2: boundedInt(facts.areaM2, 0, 5000, 0),
+      ...normalizedFacts,
+      items: Array.isArray(facts.items) ? normalizeFactItems(facts.items) : legacyFactItems(normalizedFacts),
     },
     about: {
       title: cleanLine(about.title, LIMITS.aboutTitle),
@@ -977,6 +1028,15 @@ export function validateContent(content) {
     }
     return true;
   };
+
+  if (listError(c.facts?.items, "facts.items", "Fichas rápidas")) {
+    c.facts.items.forEach((item, index) => {
+      if (!FACT_ICON_IDS.includes(item?.icon)) {
+        add(`facts.items.${index}.icon`, `Ficha ${index + 1}: elegí un ícono válido.`);
+      }
+      requiredLine(item?.label, `facts.items.${index}.label`, `Ficha ${index + 1} · texto accesible`, LIMITS.factLabel);
+    });
+  }
 
   const acs = c.equipment?.airConditioners;
   if (listError(acs, "equipment.airConditioners", "Aires acondicionados")) {

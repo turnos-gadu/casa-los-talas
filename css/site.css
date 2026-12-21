@@ -4038,3 +4038,42 @@ html {
     transition: none;
   }
 }
+
+/* Fichas de la casa: cuadros compactos con solo ícono visible */
+.factsheet-band {
+  padding-block: clamp(0.4rem, 1.6vw, 0.75rem) clamp(1.1rem, 4vw, 1.75rem);
+}
+
+.factsheet {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.factsheet .fact:nth-child(n) {
+  display: inline-flex;
+  flex: 0 0 auto;
+  grid-column: auto;
+  align-items: center;
+  justify-content: center;
+  width: clamp(2.4rem, 11vw, 3.25rem);
+  height: auto;
+  aspect-ratio: 1;
+  min-height: 0;
+  gap: 0;
+  padding: 0.4rem;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-accent);
+}
+
+.factsheet .fact .icon {
+  width: 1.375rem;
+  height: 1.375rem;
+}

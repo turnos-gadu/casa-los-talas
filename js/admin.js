@@ -3,6 +3,7 @@ import {
   AVAILABILITY_STATUSES,
   CATEGORY_IDS,
   CONTENT_MAX_BYTES,
+  FACT_ICON_OPTIONS,
   LIMITS,
   MAX_PHOTOS,
   MAX_CUSTOM_CATEGORIES,
@@ -342,6 +343,26 @@ function actionButton(iconName, label, data, { disabled = false, danger = false 
 }
 
 const REPEATERS = {
+  facts: {
+    path: "facts.items",
+    title: "Fichas rápidas",
+    desc: "Cuadros chicos con un ícono. El texto no se muestra debajo: se usa como descripción accesible y aparece al pasar el puntero. Podés agregar, quitar y reordenar.",
+    addLabel: "Agregar ficha",
+    empty: "No hay fichas cargadas. Agregá la primera para mostrarla debajo de la portada.",
+    label: (index) => `Ficha ${index + 1}`,
+    create: () => ({ id: newId("fact"), icon: "info", label: "" }),
+    fields: (path) => [
+      makeField({ label: "Ícono", path: `${path}.icon`, type: "select", options: FACT_ICON_OPTIONS, required: true }),
+      makeField({
+        label: "Texto accesible",
+        path: `${path}.label`,
+        placeholder: "Ej.: Piscina climatizada",
+        maxlength: LIMITS.factLabel,
+        required: true,
+        hint: "Se usa para lectores de pantalla y como tooltip. No se muestra debajo del ícono.",
+      }),
+    ],
+  },
   airConditioners: {
     path: "equipment.airConditioners",
     title: "Aires acondicionados",
@@ -650,15 +671,7 @@ function buildPanels() {
         makeField({ label: "Nota del precio", path: "hero.priceNote", maxlength: LIMITS.priceNote, placeholder: "Ej.: Mínimo 2 noches", group: "price" }),
       ]),
     ]),
-    panelSection("Ficha rápida", "Los datos que se leen de un vistazo debajo de la portada. Usá 0 si un dato no existe.", [
-      fieldGrid([
-        makeField({ label: "Dormitorios", path: "facts.bedrooms", type: "number", min: 0, max: 30, required: true }),
-        makeField({ label: "Baños", path: "facts.bathrooms", type: "number", min: 0, max: 30, required: true }),
-        makeField({ label: "Ambientes", path: "facts.rooms", type: "number", min: 0, max: 60, required: true }),
-        makeField({ label: "Cocheras", path: "facts.parking", type: "number", min: 0, max: 20, required: true }),
-        makeField({ label: "Superficie (m²)", path: "facts.areaM2", type: "number", min: 0, max: 5000, required: true }),
-      ]),
-    ]),
+    el("div", { class: "panel-section" }, createRepeater("facts")),
     panelSection("La casa", "Una presentación más amplia, con el tono y la personalidad del alojamiento.", [
       fieldGrid([
         makeField({ label: "Título de presentación", path: "about.title", maxlength: LIMITS.aboutTitle, required: true, wide: true }),

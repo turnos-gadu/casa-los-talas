@@ -226,23 +226,46 @@ function setBrand(content) {
   if (loaderBrand) loaderBrand.textContent = name;
 }
 
+function createFactIcon(name) {
+  if (name !== "pool") return icon(name, { size: 22 });
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "22");
+  svg.setAttribute("height", "22");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.6");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  svg.classList.add("icon");
+  for (const d of [
+    "M7 3v15M11 3v15M7 7h4M7 12h4",
+    "M3 19c1.5 0 1.5-1.2 3-1.2s1.5 1.2 3 1.2 1.5-1.2 3-1.2 1.5 1.2 3 1.2 1.5-1.2 3-1.2 1.5 1.2 3 1.2",
+  ]) {
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", d);
+    svg.append(path);
+  }
+  return svg;
+}
+
 function renderFacts(content) {
-  const f = content.facts;
-  const facts = [
-    { key: "bedrooms", icon: "bed", value: formatNumber(f.bedrooms), label: f.bedrooms === 1 ? "Dormitorio" : "Dormitorios" },
-    { key: "bathrooms", icon: "bath", value: formatNumber(f.bathrooms), label: f.bathrooms === 1 ? "Baño" : "Baños" },
-    { key: "rooms", icon: "home", value: formatNumber(f.rooms), label: f.rooms === 1 ? "Ambiente" : "Ambientes" },
-    { key: "parking", icon: "car", value: formatNumber(f.parking), label: f.parking === 1 ? "Cochera" : "Cocheras" },
-    { key: "areaM2", icon: "ruler", value: `${formatNumber(f.areaM2)} m²`, label: "Superficie" },
-  ];
+  const items = Array.isArray(content.facts?.items) ? content.facts.items.filter((fact) => fact?.label) : [];
+  if (!items.length) {
+    setChildren($("#facts"));
+    $("#facts-band").hidden = true;
+    return;
+  }
   setChildren(
     $("#facts"),
-    ...facts.map((fact) =>
+    ...items.map((fact) =>
       el(
-        "div",
-        { class: "fact" },
-        el("dt", { class: "fact__label", text: fact.label }),
-        el("dd", { class: "fact__value" }, icon(fact.icon, { size: 24 }), el("span", { text: fact.value })),
+        "li",
+        { class: "fact", title: fact.label, "aria-label": fact.label },
+        createFactIcon(fact.icon),
+        el("span", { class: "visually-hidden", text: fact.label }),
       ),
     ),
   );
