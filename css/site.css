@@ -1391,7 +1391,7 @@ a {
 /* Pie */
 
 .site-footer {
-  padding-block: var(--space-7) var(--space-5);
+  padding-block: var(--space-7) calc(var(--space-8) + env(safe-area-inset-bottom, 0px));
   border-top: 1px solid var(--color-line-dark);
   background: var(--color-forest);
   color: var(--color-on-dark);
@@ -1447,6 +1447,7 @@ a {
 .footer__bottom {
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: var(--space-2);
   padding-top: var(--space-4);
   color: var(--color-on-dark-soft);
@@ -1458,15 +1459,14 @@ a {
 
 .whatsapp-float {
   position: fixed;
-  right: max(var(--space-4), env(safe-area-inset-right));
-  bottom: max(var(--space-4), env(safe-area-inset-bottom));
+  right: calc(var(--space-4) + env(safe-area-inset-right, 0px));
+  bottom: calc(var(--space-4) + env(safe-area-inset-bottom, 0px));
   z-index: 50;
   display: inline-flex;
   width: 3.5rem;
   height: 3.5rem;
   align-items: center;
   justify-content: center;
-  gap: 0.55rem;
   padding: 0;
   border: 1px solid rgba(250, 249, 246, 0.22);
   border-radius: var(--radius-pill);
@@ -1490,8 +1490,11 @@ a {
   height: 1.75rem;
 }
 
-.whatsapp-float__label {
-  display: none;
+/* Los diálogos modales bloquean el scroll con .is-locked: el flotante no debe
+   quedar por encima del menú ni del lightbox. */
+html.is-locked .floating-contact {
+  visibility: hidden;
+  pointer-events: none;
 }
 
 /* Menú móvil */
@@ -1935,20 +1938,6 @@ dialog {
     justify-content: space-between;
   }
 
-  .whatsapp-float {
-    width: auto;
-    height: 3rem;
-    padding: 0 1rem 0 1.1rem;
-  }
-
-  .whatsapp-float__label {
-    display: inline;
-  }
-
-  .whatsapp-float .icon {
-    width: 1.4rem;
-    height: 1.4rem;
-  }
 }
 
 @media (min-width: 900px) {

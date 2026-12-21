@@ -78,6 +78,22 @@ const MAP_EMBED_HOSTS = new Set(["www.google.com", "google.com", "maps.google.co
 const MAP_LINK_HOSTS = new Set(["www.google.com", "google.com", "maps.google.com", "maps.app.goo.gl", "goo.gl"]);
 const MAP_INPUT_MAX = 8192;
 const MAP_QUERY_MAX = 300;
+export const REFERENCE_MAP_URL = "https://maps.app.goo.gl/Qo4JvHX1frKmDHGA9";
+export const EXAMPLE_WHATSAPP_NUMBER = "5491155550100";
+export const NEARBY_DRAFT_PREFIX = "Borrador a verificar";
+export const NEARBY_DRAFT_DETAIL = `${NEARBY_DRAFT_PREFIX} · sin distancia confirmada.`;
+export const REFERENCE_LOCATION_INTRO = "La casa está en una zona residencial. Consultá la ubicación exacta y los puntos de cercanía en Google Maps.";
+export const NEARBY_DRAFT_NAMES = Object.freeze([
+  "Río / balneario",
+  "Ruta / acceso principal",
+  "Negocios / almacén / súper",
+  "Centro / servicios",
+]);
+
+/** Filas orientativas para verificar: nunca incluyen distancias ni comercios confirmados. */
+export function nearbyDraftSuggestions() {
+  return NEARBY_DRAFT_NAMES.map((name) => ({ name, detail: NEARBY_DRAFT_DETAIL }));
+}
 
 export function cleanText(value, max = 500) {
   if (typeof value !== "string") return "";
@@ -409,7 +425,10 @@ export function parseGoogleMapsInput(input) {
 }
 
 export function normalizeWhatsApp(value) {
-  return String(value ?? "").replace(/\D/g, "").slice(0, 15);
+  return String(value ?? "")
+    .replace(/\D/g, "")
+    .replace(/^0+/, "")
+    .slice(0, 15);
 }
 
 export function phoneDigits(value) {
@@ -440,7 +459,7 @@ export function telHref(phone) {
 
 export function whatsAppHref(whatsapp, message) {
   const digits = normalizeWhatsApp(whatsapp);
-  if (digits.length < 8) return "";
+  if (!/^[1-9]\d{7,14}$/.test(digits)) return "";
   const text = cleanText(message, LIMITS.whatsappMessage) || "Hola, quisiera consultar por la casa.";
   return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
 }
@@ -756,7 +775,7 @@ export function validateContent(content) {
   requiredLine(c.contact?.title, "contact.title", "Título de contacto", LIMITS.contactTitle);
   optionalText(c.contact?.intro, "contact.intro", "Introducción de contacto", LIMITS.contactIntro);
   if (!isValidPhoneDisplay(c.contact?.phone)) add("contact.phone", "Teléfono: usá solo números, espacios, paréntesis, guiones o + (entre 6 y 15 dígitos).");
-  if (!isValidWhatsApp(c.contact?.whatsapp)) add("contact.whatsapp", "WhatsApp: usá entre 8 y 15 dígitos; podés incluir + y espacios.");
+  if (!isValidWhatsApp(c.contact?.whatsapp)) add("contact.whatsapp", "WhatsApp: usá entre 8 y 15 dígitos, sin 0 inicial; podés incluir + y espacios.");
   if (!phoneDigits(c.contact?.phone) && !normalizeWhatsApp(c.contact?.whatsapp)) add("contact.phone", "Contacto: cargá al menos un teléfono o WhatsApp.");
   if (normalizeWhatsApp(c.contact?.whatsapp)) requiredLine(c.contact?.whatsappMessage, "contact.whatsappMessage", "Mensaje prearmado de WhatsApp", LIMITS.whatsappMessage);
   else optionalText(c.contact?.whatsappMessage, "contact.whatsappMessage", "Mensaje prearmado de WhatsApp", LIMITS.whatsappMessage);

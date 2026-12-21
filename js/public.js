@@ -1,4 +1,7 @@
 import {
+  EXAMPLE_WHATSAPP_NUMBER,
+  REFERENCE_LOCATION_INTRO,
+  REFERENCE_MAP_URL,
   categoryLabel,
   cleanLine,
   formatNumber,
@@ -9,6 +12,8 @@ import {
   modeLabel,
   normalizeContent,
   normalizePhotoRow,
+  normalizeWhatsApp,
+  nearbyDraftSuggestions,
   resolvePhotoUrl,
   telHref,
   toParagraphs,
@@ -44,10 +49,9 @@ const state = {
   swipe: null,
   isDemo: false,
   hasWhatsApp: false,
+  whatsappIsExample: false,
 };
 let scrollFrame = 0;
-const quietFloatingSections = new Set();
-const protectedFloatingHeadings = new Set();
 
 function readConfig() {
   const raw = globalThis.__CASA_CONFIG__;
@@ -93,10 +97,16 @@ function sortPhotos(photos) {
 
 async function loadModel(config) {
   if (config.demo) {
+    const demo = structuredClone(demoContent);
+    demo.location.mapInput = REFERENCE_MAP_URL;
+    demo.location.mapEmbedUrl = "";
+    demo.location.mapLink = REFERENCE_MAP_URL;
+    demo.location.intro = REFERENCE_LOCATION_INTRO;
+    demo.location.nearby = nearbyDraftSuggestions();
     return {
       kind: "ready",
       isDemo: true,
-      content: normalizeContent(structuredClone(demoContent)),
+      content: normalizeContent(demo),
       photos: sortPhotos(demoPhotos.map((row) => normalizePhotoRow(row, { forPublic: true })).filter(Boolean)),
     };
   }
@@ -608,6 +618,7 @@ function setupContactLinks(content) {
   const tel = telHref(phone);
   const wa = whatsAppHref(contact.whatsapp, contact.whatsappMessage);
   state.hasWhatsApp = Boolean(wa);
+  state.whatsappIsExample = Boolean(wa) && (state.isDemo || normalizeWhatsApp(contact.whatsapp) === EXAMPLE_WHATSAPP_NUMBER);
 
   const phoneDisplay = $("#contact-phone-display");
   phoneDisplay.textContent = phone || (wa ? "Atención por WhatsApp" : "");
@@ -625,15 +636,9 @@ function setupContactLinks(content) {
   for (const cta of $$("[data-whatsapp-cta]")) {
     if (wa) {
       cta.hidden = false;
-      if (state.isDemo) {
-        cta.setAttribute("href", "#contacto");
-        cta.removeAttribute("target");
-        cta.removeAttribute("rel");
-      } else {
-        cta.setAttribute("href", wa);
-        cta.setAttribute("target", "_blank");
-        cta.setAttribute("rel", "noopener noreferrer");
-      }
+      cta.setAttribute("href", wa);
+      cta.setAttribute("target", "_blank");
+      cta.setAttribute("rel", "noopener noreferrer");
     } else {
       cta.hidden = true;
       cta.removeAttribute("href");
@@ -645,42 +650,7 @@ function setupContactLinks(content) {
 function syncFloatingVisibility() {
   const floating = $("#whatsapp-float");
   if (!floating) return;
-  floating.hidden = !state.hasWhatsApp || quietFloatingSections.size > 0 || protectedFloatingHeadings.size > 0;
-}
-
-function bindFloatingVisibility() {
-  if (!("IntersectionObserver" in window)) return;
-  const observer = new IntersectionObserver(
-    (entries) => {
-      for (const entry of entries) {
-        if (entry.isIntersecting) quietFloatingSections.add(entry.target.id);
-        else quietFloatingSections.delete(entry.target.id);
-      }
-      syncFloatingVisibility();
-    },
-    { rootMargin: "0px 0px -12% 0px", threshold: 0.04 },
-  );
-  for (const id of ["inicio", "galeria", "entorno", "contacto"]) {
-    const section = document.getElementById(id);
-    if (section) observer.observe(section);
-  }
-  // Guarda temprana: si el título de una sección con controles propios asoma por
-  // la franja inferior (48 px), el flotante se retira antes de quedar encima.
-  // El observer anterior oculta el botón durante toda la sección activa.
-  const headingObserver = new IntersectionObserver(
-    (entries) => {
-      for (const entry of entries) {
-        if (entry.isIntersecting) protectedFloatingHeadings.add(entry.target.id);
-        else protectedFloatingHeadings.delete(entry.target.id);
-      }
-      syncFloatingVisibility();
-    },
-    { rootMargin: "0px 0px -48px 0px", threshold: 0 },
-  );
-  for (const selector of ["#gallery-title", "#location-title", "#contact-title"]) {
-    const heading = $(selector);
-    if (heading) headingObserver.observe(heading);
-  }
+  floating.hidden = !state.hasWhatsApp;
 }
 
 function renderContact(content) {
@@ -894,7 +864,6 @@ async function copyToClipboard(text) {
 function bindStaticUi() {
   bindMenu();
   bindLightbox();
-  bindFloatingVisibility();
 
   $("#gallery-filters").addEventListener("click", (event) => {
     const button = event.target instanceof Element ? event.target.closest(".filter") : null;
@@ -926,7 +895,7 @@ function bindStaticUi() {
     if (!target) return;
     const menu = $("#mobile-menu");
     if (menu?.open) menu.close();
-    if (state.isDemo) {
+    if (state.whatsappIsExample) {
       event.preventDefault();
       announce("Este es un número de ejemplo. Configurá el WhatsApp real desde el panel privado.", { timeout: 5200 });
     }

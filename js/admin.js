@@ -8,6 +8,9 @@ import {
   PHOTO_BUCKET,
   CATEGORY_LABEL_MAX,
   CATEGORY_SLUG_MAX,
+  NEARBY_DRAFT_PREFIX,
+  REFERENCE_LOCATION_INTRO,
+  REFERENCE_MAP_URL,
   categoryLabel,
   cleanLine,
   cleanText,
@@ -19,6 +22,7 @@ import {
   normalizeCategoryLabel,
   normalizeCategorySlug,
   normalizePhotoRow,
+  nearbyDraftSuggestions,
   prepareContentForSave,
   resolvePhotoUrl,
   validateContent,
@@ -353,17 +357,71 @@ const REPEATERS = {
   nearby: {
     path: "location.nearby",
     title: "Puntos de cercanía",
-    desc: "Lugares útiles o atractivos cerca de la casa, con una referencia breve de distancia.",
+    desc: "Lugares útiles o atractivos cerca de la casa. Verificá nombres y distancias antes de publicar: las sugerencias base son orientativas.",
     addLabel: "Agregar lugar",
-    empty: "Todavía no cargaste puntos de cercanía.",
+    empty: "Todavía no cargaste puntos de cercanía. Podés sumar las sugerencias base como borradores y verificarlas antes de guardar.",
     label: (index) => `Lugar ${index + 1}`,
     create: () => ({ id: newId("nearby"), name: "", detail: "" }),
     fields: (path) => [
-      makeField({ label: "Nombre", path: `${path}.name`, placeholder: "Ej.: Cafés y panadería", maxlength: LIMITS.nearbyName, required: true }),
-      makeField({ label: "Referencia", path: `${path}.detail`, placeholder: "Ej.: A 4 minutos a pie.", maxlength: LIMITS.nearbyDetail }),
+      makeField({ label: "Nombre", path: `${path}.name`, placeholder: "Ej.: Río / balneario", maxlength: LIMITS.nearbyName, required: true }),
+      makeField({ label: "Referencia", path: `${path}.detail`, type: "textarea", rows: 2, placeholder: "Ej.: Referencia a verificar (sin distancia confirmada).", maxlength: LIMITS.nearbyDetail }),
     ],
   },
 };
+
+function isNearbyDraft(item) {
+  return typeof item?.detail === "string" && item.detail.startsWith(NEARBY_DRAFT_PREFIX);
+}
+
+function addNearbyDraftSuggestions(list) {
+  let added = 0;
+  for (const suggestion of nearbyDraftSuggestions()) {
+    if (list.length >= LIMITS.maxListItems) break;
+    if (list.some((item) => String(item?.name ?? "").trim().toLowerCase() === suggestion.name.toLowerCase())) continue;
+    list.push({ id: newId("nearby"), name: suggestion.name, detail: suggestion.detail });
+    added += 1;
+  }
+  return added;
+}
+
+/** El contenido de ejemplo arranca con la referencia real y borradores sin distancias inventadas. */
+function applyDemoLocationDefaults(content) {
+  if (!content?.location) return;
+  content.location.mapInput = REFERENCE_MAP_URL;
+  content.location.mapEmbedUrl = "";
+  content.location.mapLink = REFERENCE_MAP_URL;
+  content.location.intro = REFERENCE_LOCATION_INTRO;
+  content.location.nearby = nearbyDraftSuggestions().map((item) => ({ ...item, id: newId("nearby") }));
+}
+
+function createNearbyReference() {
+  return el(
+    "div",
+    { class: "repeater__empty", id: "nearby-reference" },
+    el(
+      "p",
+      {},
+      el("strong", { text: "Referencia de ubicación: " }),
+      el("a", {
+        href: REFERENCE_MAP_URL,
+        target: "_blank",
+        rel: "noopener noreferrer",
+        id: "nearby-reference-link",
+        text: "Ver ubicación en Google Maps",
+      }),
+      el("span", { text: " (enlace corto)." }),
+    ),
+    el("p", {
+      text: "Las filas base son borradores orientativos, sin distancias ni comercios confirmados. Verificá cada lugar en el mapa antes de publicar.",
+    }),
+    el(
+      "button",
+      { class: "button button--outline button--sm", type: "button", dataset: { listAction: "add-suggestions", list: "nearby" } },
+      icon("plus", { size: 16 }),
+      "Cargar sugerencias base",
+    ),
+  );
+}
 
 function createRepeater(key) {
   const config = REPEATERS[key];
@@ -386,6 +444,7 @@ function createRepeater(key) {
         config.addLabel,
       ),
     ),
+    ...(key === "nearby" ? [createNearbyReference()] : []),
     el("div", { class: "repeater__list", dataset: { listContainer: key } }),
   );
 }
@@ -405,10 +464,12 @@ function renderRepeater(key) {
     ...list.map((item, index) => {
       const path = `${config.path}.${index}`;
       const label = config.label(index);
+      const draft = key === "nearby" && isNearbyDraft(item);
+      const title = draft ? `${label} · ${NEARBY_DRAFT_PREFIX}` : label;
       const head = el(
         "div",
         { class: "repeater__item-head" },
-        el("h3", { class: "repeater__item-title", text: label }),
+        el("h3", { class: "repeater__item-title", text: title }),
         el(
           "div",
           { class: "repeater__item-actions" },
@@ -419,7 +480,7 @@ function renderRepeater(key) {
       );
       return el(
         "div",
-        { class: "repeater__item", role: "group", "aria-label": label },
+        { class: "repeater__item", role: "group", "aria-label": title },
         head,
         fieldGrid(config.fields(path)),
       );
@@ -564,6 +625,32 @@ function buildPanels() {
           hint: "Acepta enlaces de google.com/maps, maps.google.com, maps.app.goo.gl, coordenadas (ej.: -31.4201, -64.1888), direcciones o el iframe completo. Solo dominios oficiales de Google Maps por HTTPS.",
         }),
       ]),
+      el(
+        "div",
+        { class: "repeater__empty", id: "location-reference" },
+        el(
+          "p",
+          {},
+          el("strong", { text: "Enlace de referencia: " }),
+          el("a", {
+            href: REFERENCE_MAP_URL,
+            target: "_blank",
+            rel: "noopener noreferrer",
+            id: "location-reference-link",
+            text: "Ver ubicación en Google Maps",
+          }),
+          el("span", { text: " (maps.app.goo.gl)." }),
+        ),
+        el("p", {
+          text: "El enlace corto no expone coordenadas exactas en este panel. Usalo como referencia para verificar la ubicación y los puntos de cercanía antes de publicar.",
+        }),
+        el(
+          "button",
+          { class: "button button--outline button--sm", type: "button", id: "apply-location-reference" },
+          icon("external", { size: 16 }),
+          "Usar esta referencia en el mapa",
+        ),
+      ),
     ]),
     el("div", { class: "panel-section" }, createRepeater("nearby")),
     panelSection("Contacto directo", "Estos datos alimentan la tarjeta de contacto, los botones de llamada y el acceso flotante de WhatsApp.", [
@@ -571,7 +658,7 @@ function buildPanels() {
         makeField({ label: "Título de contacto", path: "contact.title", maxlength: LIMITS.contactTitle, required: true, wide: true }),
         makeField({ label: "Introducción de contacto", path: "contact.intro", type: "textarea", rows: 3, maxlength: LIMITS.contactIntro, wide: true }),
         makeField({ label: "Teléfono para mostrar", path: "contact.phone", type: "tel", maxlength: LIMITS.phone, placeholder: "Ej.: +54 9 11 5555 0100", hint: "Acepta números, espacios, paréntesis, guiones y +. Se usa para el botón de llamada y de copiar." }),
-        makeField({ label: "WhatsApp (código de país + número)", path: "contact.whatsapp", type: "tel", maxlength: 32, placeholder: "Ej.: 5491155550100", hint: "Solo números, con código de país y sin 0 inicial. Ej.: 54911… El enlace se arma automáticamente." }),
+        makeField({ label: "WhatsApp (código de país + número)", path: "contact.whatsapp", type: "tel", maxlength: 32, placeholder: "Ej.: 5491155550100", hint: "Podés escribirlo con +, espacios o guiones: se guarda solo con dígitos, sin 0 inicial y con código de país. El enlace wa.me y el mensaje se arman automáticamente." }),
         makeField({ label: "Mensaje prearmado de WhatsApp", path: "contact.whatsappMessage", type: "textarea", rows: 3, maxlength: LIMITS.whatsappMessage, wide: true, hint: "Es el texto que aparece listo para enviar cuando alguien toca “Consultar por WhatsApp”." }),
       ]),
     ]),
@@ -724,6 +811,7 @@ function applyWorkspaceData({ contentRow, photos }) {
     state.baseline = JSON.stringify(state.content);
   } else {
     state.content = contentForAdmin(JSON.parse(JSON.stringify(demoContent)));
+    applyDemoLocationDefaults(state.content);
     state.version = 0;
     state.hasRemoteContent = false;
     state.baseline = null;
@@ -896,6 +984,7 @@ async function startDemoWorkspace() {
   state.demo = true;
   state.client = null;
   state.content = contentForAdmin(JSON.parse(JSON.stringify(demoContent)));
+  applyDemoLocationDefaults(state.content);
   state.version = 0;
   state.baseline = JSON.stringify(state.content);
   state.hasRemoteContent = true;
@@ -1016,6 +1105,22 @@ async function handleListAction(button) {
   if (!config) return;
   const list = getAt(state.content, config.path);
   if (!Array.isArray(list)) return;
+
+  if (action === "add-suggestions") {
+    if (key !== "nearby") return;
+    const added = addNearbyDraftSuggestions(list);
+    if (!added) {
+      announce("Las sugerencias base ya están cargadas o alcanzaste el máximo de lugares.", { timeout: 3800 });
+      return;
+    }
+    renderRepeater(key);
+    hydrateModelFields();
+    refreshDirtyUi();
+    announce(`${added} ${added === 1 ? "fila agregada" : "filas agregadas"} como borradores para verificar. Completá nombres y distancias reales antes de publicar.`, {
+      timeout: 5200,
+    });
+    return;
+  }
 
   if (action === "add-item") {
     if (list.length >= LIMITS.maxListItems) {
@@ -2208,6 +2313,18 @@ function bindEvents() {
     const listButton = target.closest("[data-list-action]");
     if (listButton) {
       await handleListAction(listButton);
+      return;
+    }
+    if (target.closest("#apply-location-reference")) {
+      if (state.contentBusy || !state.content?.location) return;
+      state.content.location.mapInput = REFERENCE_MAP_URL;
+      hydrateModelFields();
+      refreshDirtyUi();
+      announce("Enlace de referencia aplicado al campo de ubicación. Guardá los cambios para publicarlo en la landing.", {
+        timeout: 4800,
+      });
+      const mapField = $('[data-model="location.mapInput"]');
+      if (mapField) focusWithoutScroll(mapField);
       return;
     }
     const addPhoto = target.closest("#add-photo-button");
