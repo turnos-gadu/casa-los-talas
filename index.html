@@ -65,10 +65,6 @@
                 Explorar la casa
                 <span class="icon-slot" data-icon="arrowRight" aria-hidden="true"></span>
               </a>
-              <a id="hero-whatsapp" class="button button--outline" href="#contacto" target="_blank" rel="noopener noreferrer" data-whatsapp-cta hidden>
-                Consultar por WhatsApp
-                <span class="icon-slot" data-icon="whatsapp" aria-hidden="true"></span>
-              </a>
             </div>
           </div>
           <figure class="hero__plate">
@@ -132,6 +128,16 @@
         </div>
       </section>
 
+      <section class="section videos" id="videos" aria-labelledby="videos-title" hidden>
+        <div class="wrap">
+          <header class="section-heading">
+            <h2 id="videos-title" class="display-md">La casa en movimiento.</h2>
+            <p>Recorridos breves para llegar con una idea más clara.</p>
+          </header>
+          <div id="videos-grid" class="videos-grid"></div>
+        </div>
+      </section>
+
       <section class="section equipment" id="equipamiento" aria-labelledby="equipment-title">
         <div class="wrap">
           <header class="section-heading section-heading--dark">
@@ -139,6 +145,16 @@
             <p id="equipment-intro"></p>
           </header>
           <div id="equipment-content"></div>
+        </div>
+      </section>
+
+      <section class="section availability" id="disponibilidad" aria-labelledby="availability-title" hidden>
+        <div class="wrap">
+          <header class="section-heading">
+            <h2 id="availability-title" class="display-md">Fechas y tarifas.</h2>
+            <p>Disponibilidad orientativa cargada por la anfitriona. Confirmá las fechas finales por WhatsApp.</p>
+          </header>
+          <div id="availability-content" class="availability-content"></div>
         </div>
       </section>
 
@@ -154,6 +170,51 @@
             </a>
           </div>
           <div id="map-embed" class="map-embed"></div>
+        </div>
+      </section>
+
+      <section class="section reviews" id="resenas" aria-labelledby="reviews-title" hidden>
+        <div class="wrap">
+          <header class="section-heading">
+            <h2 id="reviews-title" class="display-md">Lo que cuentan quienes ya estuvieron.</h2>
+            <p>Reseñas de clientes aprobadas. Las nuevas se publican después de la moderación.</p>
+          </header>
+          <div class="reviews__layout">
+            <div class="reviews__feed">
+              <div id="reviews-list" class="reviews-list" aria-live="polite"></div>
+              <p id="reviews-status" class="reviews__status" role="status" aria-live="polite" hidden></p>
+            </div>
+            <div id="review-form-card" class="review-form-card">
+              <h3 class="review-form__title">Contanos cómo fue tu estadía.</h3>
+              <form id="review-form" class="review-form" novalidate>
+                <div class="review-form__field">
+                  <label class="review-form__label" for="review-name">Nombre</label>
+                  <input id="review-name" class="review-form__input" name="name" type="text" maxlength="60" autocomplete="name" required>
+                </div>
+                <div class="review-form__field">
+                  <label class="review-form__label" for="review-rating">Calificación</label>
+                  <select id="review-rating" class="review-form__input" name="rating" required>
+                    <option value="5">5 estrellas</option>
+                    <option value="4">4 estrellas</option>
+                    <option value="3">3 estrellas</option>
+                    <option value="2">2 estrellas</option>
+                    <option value="1">1 estrella</option>
+                  </select>
+                </div>
+                <div class="review-form__field">
+                  <label class="review-form__label" for="review-comment">Comentario</label>
+                  <textarea id="review-comment" class="review-form__input" name="comment" rows="4" maxlength="800" required></textarea>
+                </div>
+                <div class="review-form__trap" aria-hidden="true">
+                  <label for="review-website">Sitio web (dejalo vacío)</label>
+                  <input id="review-website" name="website" type="text" tabindex="-1" autocomplete="off">
+                </div>
+                <p id="review-form-message" class="review-form__message" role="alert" hidden></p>
+                <button id="review-submit" class="button button--accent review-form__submit" type="submit">Enviar reseña</button>
+                <p class="review-form__note">Tu reseña queda pendiente de aprobación.</p>
+              </form>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -176,10 +237,6 @@
                 <span class="icon-slot" data-icon="copy" aria-hidden="true"></span>
                 Copiar número
               </button>
-              <a id="contact-whatsapp" class="button button--outline-light" href="#" target="_blank" rel="noopener noreferrer" data-whatsapp-cta hidden>
-                <span class="icon-slot" data-icon="whatsapp" aria-hidden="true"></span>
-                Escribir por WhatsApp
-              </a>
             </div>
             <p class="contact__note">Respondemos personalmente. Contanos fechas, cantidad de personas y cualquier duda sobre la casa.</p>
           </div>
@@ -230,9 +287,25 @@
         </nav>
         <div class="mobile-menu__foot">
           <p data-brand-tagline>Alquiler temporario</p>
-          <a id="mobile-menu-whatsapp" class="button button--accent" href="#contacto" target="_blank" rel="noopener noreferrer" data-whatsapp-cta hidden>
-            Consultar por WhatsApp
-            <span class="icon-slot" data-icon="whatsapp" aria-hidden="true"></span>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="video-dialog" class="video-dialog" aria-labelledby="video-dialog-title">
+      <div class="video-dialog__inner">
+        <header class="video-dialog__bar">
+          <p class="video-dialog__label">Video de la casa</p>
+          <button id="video-dialog-close" class="video-dialog__close" type="button">
+            Cerrar
+            <span class="icon-slot" data-icon="close" aria-hidden="true"></span>
+          </button>
+        </header>
+        <h2 id="video-dialog-title" class="video-dialog__title"></h2>
+        <div id="video-dialog-player" class="video-dialog__player"></div>
+        <div class="video-dialog__foot">
+          <a id="video-dialog-link" class="text-link" href="#" target="_blank" rel="noopener noreferrer">
+            Ver en YouTube
+            <span class="icon-slot" data-icon="external" aria-hidden="true"></span>
           </a>
         </div>
       </div>

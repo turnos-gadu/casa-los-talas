@@ -1,4 +1,5 @@
 import {
+  AVAILABILITY_STATUSES,
   EXAMPLE_WHATSAPP_NUMBER,
   REFERENCE_LOCATION_INTRO,
   REFERENCE_MAP_URL,
@@ -12,6 +13,8 @@ import {
   modeLabel,
   normalizeContent,
   normalizePhotoRow,
+  normalizeReviewInput,
+  normalizeReviewRow,
   normalizeWhatsApp,
   nearbyDraftSuggestions,
   resolvePhotoUrl,
@@ -19,6 +22,8 @@ import {
   toParagraphs,
   validateContent,
   whatsAppHref,
+  youtubeEmbedUrl,
+  youtubeWatchUrl,
 } from "./schema.js";
 import { demoContent, demoPhotos } from "./demo.js";
 import { icon } from "./icons.js";
@@ -50,8 +55,18 @@ const state = {
   isDemo: false,
   hasWhatsApp: false,
   whatsappIsExample: false,
+  reviews: [],
+  reviewsLoading: false,
+  reviewsError: false,
+  reviewSubmitting: false,
+  reviewReadyAt: 0,
+  publicClient: null,
 };
 let scrollFrame = 0;
+const REVIEW_MIN_FILL_MS = 1800;
+const REVIEW_COOLDOWN_MS = 60000;
+const REVIEW_STORAGE_KEY = "casa-las-talas-review-last";
+const wait = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
 
 function readConfig() {
   const raw = globalThis.__CASA_CONFIG__;
@@ -661,6 +676,388 @@ function renderContact(content) {
   setupContactLinks(content);
 }
 
+const availabilityDateFormatter = new Intl.DateTimeFormat("es-AR", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+const availabilityMonthFormatter = new Intl.DateTimeFormat("es-AR", { month: "long", year: "numeric", timeZone: "UTC" });
+const availabilityStatusLabels = new Map(AVAILABILITY_STATUSES.map((status) => [status.id, status.label]));
+
+function isoDateToUtc(value) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value ?? ""));
+  if (!match) return null;
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  if (date.getUTCFullYear() !== Number(match[1]) || date.getUTCMonth() !== Number(match[2]) - 1 || date.getUTCDate() !== Number(match[3])) return null;
+  return date;
+}
+
+function formatAvailabilityDate(value) {
+  const date = isoDateToUtc(value);
+  if (!date) return String(value ?? "");
+  return availabilityDateFormatter.format(date).replace(/\./g, "");
+}
+
+function formatAvailabilityMonth(value) {
+  const date = isoDateToUtc(`${String(value ?? "").slice(0, 7)}-01`);
+  if (!date) return String(value ?? "");
+  const label = availabilityMonthFormatter.format(date);
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+
+function renderAvailability(content) {
+  const section = $("#disponibilidad");
+  const root = $("#availability-content");
+  if (!section || !root) return;
+  const availability = content.availability;
+  if (availability?.enabled !== true) {
+    section.hidden = true;
+    setChildren(root);
+    return;
+  }
+  section.hidden = false;
+  const prices = Array.isArray(availability.prices) ? availability.prices : [];
+  const ranges = Array.isArray(availability.ranges) ? availability.ranges : [];
+  const blocks = [];
+
+  if (prices.length) {
+    blocks.push(
+      el(
+        "div",
+        { class: "availability__block" },
+        el("h3", { class: "availability__subtitle", text: "Precios de referencia" }),
+        el(
+          "div",
+          { class: "price-list" },
+          ...prices.map((price) =>
+            el(
+              "div",
+              { class: "price-row" },
+              el("p", { class: "price-row__period", text: price.period }),
+              el("p", { class: "price-row__amount", text: price.amount }),
+              price.note ? el("p", { class: "price-row__note", text: price.note }) : null,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  if (ranges.length) {
+    const groups = new Map();
+    for (const range of ranges) {
+      const key = range.start.slice(0, 7);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(range);
+    }
+    blocks.push(
+      el(
+        "div",
+        { class: "availability__block" },
+        el("h3", { class: "availability__subtitle", text: "Agenda de fechas" }),
+        el(
+          "div",
+          { class: "availability__months" },
+          ...Array.from(groups.entries()).map(([month, items]) =>
+            el(
+              "section",
+              { class: "availability__month-group", "aria-label": formatAvailabilityMonth(month) },
+              el("h4", { class: "availability__month", text: formatAvailabilityMonth(month) }),
+              el(
+                "ul",
+                { class: "availability__list" },
+                ...items.map((range) =>
+                  el(
+                    "li",
+                    { class: "availability__item" },
+                    el("span", {
+                      class: `availability__badge availability__badge--${range.status}`,
+                      text: availabilityStatusLabels.get(range.status) ?? range.status,
+                    }),
+                    el("span", { class: "availability__dates", text: formatAvailabilityDate(range.start) }),
+                    el("span", { class: "availability__dates-sep", "aria-hidden": "true", text: "→" }),
+                    el("span", { class: "availability__dates", text: formatAvailabilityDate(range.end) }),
+                    range.note ? el("span", { class: "availability__note", text: range.note }) : null,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  if (!blocks.length) {
+    blocks.push(
+      el("p", {
+        class: "availability__empty",
+        text: "La disponibilidad se actualiza manualmente. Consultanos por WhatsApp para confirmar tus fechas.",
+      }),
+    );
+  }
+  setChildren(root, ...blocks);
+}
+
+function renderVideos(content) {
+  const section = $("#videos");
+  const grid = $("#videos-grid");
+  if (!section || !grid) return;
+  const videos = Array.isArray(content.videos) ? content.videos : [];
+  section.hidden = videos.length === 0;
+  if (!videos.length) {
+    setChildren(grid);
+    return;
+  }
+  setChildren(
+    grid,
+    ...videos
+      .map((video) => {
+        const watchUrl = youtubeWatchUrl(video.youtubeId);
+        if (!watchUrl) return null;
+        const title = video.title || "Video de la casa";
+        const thumbnail = el("img", {
+          class: "video-card__image",
+          src: `https://i.ytimg.com/vi/${video.youtubeId}/hqdefault.jpg`,
+          alt: "",
+          loading: "lazy",
+          decoding: "async",
+          width: "480",
+          height: "360",
+          referrerpolicy: "no-referrer",
+        });
+        thumbnail.addEventListener("error", () => thumbnail.classList.add("is-broken"), { once: true });
+        return el(
+          "article",
+          { class: "video-card" },
+          el(
+            "button",
+            { class: "video-card__preview", type: "button", dataset: { videoId: video.youtubeId }, "aria-label": `Reproducir video: ${title}` },
+            thumbnail,
+            el("span", { class: "video-card__play", "aria-hidden": "true", text: "▶" }),
+          ),
+          el(
+            "div",
+            { class: "video-card__copy" },
+            el("h3", { class: "video-card__title", text: title }),
+            el("a", { class: "video-card__link", href: watchUrl, target: "_blank", rel: "noopener noreferrer", text: "Ver en YouTube" }),
+          ),
+        );
+      })
+      .filter(Boolean),
+  );
+}
+
+function reviewCard(review) {
+  const stars = `${"★".repeat(review.rating)}${"☆".repeat(5 - review.rating)}`;
+  return el(
+    "article",
+    { class: "review-card" },
+    el(
+      "div",
+      { class: "review-card__head" },
+      el("h3", { class: "review-card__name", text: review.name }),
+      el(
+        "p",
+        { class: "review-card__stars" },
+        el("span", { class: "visually-hidden", text: `Calificación: ${review.rating} de 5` }),
+        el("span", { "aria-hidden": "true", text: stars }),
+      ),
+    ),
+    el("p", { class: "review-card__comment", text: review.comment }),
+  );
+}
+
+function resetReviewForm() {
+  const form = $("#review-form");
+  if (form) form.reset();
+  for (const id of ["#review-name", "#review-rating", "#review-comment"]) {
+    const field = $(id);
+    if (field) field.removeAttribute("aria-invalid");
+  }
+  const message = $("#review-form-message");
+  if (message) {
+    message.hidden = true;
+    message.textContent = "";
+    message.removeAttribute("data-tone");
+  }
+}
+
+function setReviewFormMessage(message, tone = "error") {
+  const node = $("#review-form-message");
+  if (!node) return;
+  node.hidden = !message;
+  node.textContent = message || "";
+  if (message) node.dataset.tone = tone;
+  else node.removeAttribute("data-tone");
+}
+
+function setReviewFormBusy(busy) {
+  const button = $("#review-submit");
+  if (!button) return;
+  button.disabled = busy;
+  button.textContent = busy ? "Enviando…" : "Enviar reseña";
+  button.setAttribute("aria-busy", String(busy));
+}
+
+function renderReviewsState() {
+  const list = $("#reviews-list");
+  const status = $("#reviews-status");
+  const card = $("#review-form-card");
+  if (!list) return;
+  if (state.reviewsLoading) {
+    setChildren(list);
+    if (status) {
+      status.hidden = false;
+      status.textContent = "Cargando reseñas…";
+    }
+    if (card) card.hidden = false;
+    return;
+  }
+  if (state.reviewsError) {
+    setChildren(list);
+    if (status) {
+      status.hidden = false;
+      status.textContent = "No pudimos cargar las reseñas en este momento.";
+    }
+    if (card) card.hidden = true;
+    return;
+  }
+  if (card) card.hidden = false;
+  if (!state.reviews.length) {
+    setChildren(list);
+    if (status) {
+      status.hidden = false;
+      status.textContent = "Todavía no hay reseñas publicadas.";
+    }
+    return;
+  }
+  if (status) status.hidden = true;
+  setChildren(list, ...state.reviews.map(reviewCard));
+}
+
+function prepareReviewsSection(content) {
+  const section = $("#resenas");
+  if (!section) return;
+  state.reviews = [];
+  state.reviewsLoading = false;
+  state.reviewsError = false;
+  state.reviewSubmitting = false;
+  const enabled = content.reviews?.enabled === true;
+  section.hidden = !enabled;
+  if (!enabled) {
+    setChildren($("#reviews-list"));
+    const status = $("#reviews-status");
+    if (status) status.hidden = true;
+    const card = $("#review-form-card");
+    if (card) card.hidden = true;
+    return;
+  }
+  if (!state.publicClient && !state.config.demo) {
+    try {
+      state.publicClient = createReader(state.config);
+    } catch {
+      state.publicClient = null;
+    }
+  }
+  resetReviewForm();
+  state.reviewReadyAt = performance.now();
+  renderReviewsState();
+}
+
+async function loadLandingReviews() {
+  if (!state.content?.reviews?.enabled || state.reviewsLoading) return;
+  state.reviewsLoading = true;
+  state.reviewsError = false;
+  renderReviewsState();
+  try {
+    let rows = [];
+    if (!state.config.demo) {
+      if (!state.publicClient) state.publicClient = createReader(state.config);
+      const { data, error } = await state.publicClient
+        .from("reviews")
+        .select("id,name,rating,comment,status,created_at")
+        .eq("status", "approved")
+        .order("created_at", { ascending: false });
+      if (error) throw error;
+      rows = (data ?? []).map((row) => normalizeReviewRow(row)).filter((row) => row && row.status === "approved");
+    }
+    state.reviews = rows;
+    state.reviewsError = false;
+  } catch {
+    state.reviews = [];
+    state.reviewsError = true;
+  } finally {
+    state.reviewsLoading = false;
+    state.reviewReadyAt = performance.now();
+    renderReviewsState();
+  }
+}
+
+async function handleReviewSubmit(event) {
+  event.preventDefault();
+  if (state.reviewSubmitting || !state.content?.reviews?.enabled) return;
+  setReviewFormMessage("");
+  const honeypot = $("#review-website");
+  if (honeypot?.value.trim()) return;
+  if (performance.now() - state.reviewReadyAt < REVIEW_MIN_FILL_MS) {
+    setReviewFormMessage("Esperá un momento y volvé a intentar.");
+    return;
+  }
+  try {
+    const last = Number(window.localStorage.getItem(REVIEW_STORAGE_KEY) || 0);
+    if (Number.isFinite(last) && Date.now() - last < REVIEW_COOLDOWN_MS) {
+      setReviewFormMessage("Ya enviaste una reseña hace poco. Si necesitás cambiarla, escribinos por WhatsApp.");
+      return;
+    }
+  } catch {
+    // Sin almacenamiento local: el gate de tiempo y el honeypot siguen activos.
+  }
+  const result = normalizeReviewInput({
+    name: $("#review-name").value,
+    rating: Number($("#review-rating").value),
+    comment: $("#review-comment").value,
+  });
+  for (const id of ["#review-name", "#review-rating", "#review-comment"]) {
+    const field = $(id);
+    if (field) field.removeAttribute("aria-invalid");
+  }
+  if (!result.ok) {
+    const first = result.errors[0];
+    const target = first?.field === "rating" ? $("#review-rating") : first?.field === "comment" ? $("#review-comment") : $("#review-name");
+    if (target) {
+      target.setAttribute("aria-invalid", "true");
+      focusWithoutScroll(target);
+    }
+    setReviewFormMessage(first?.message ?? "Revisá los datos de la reseña.");
+    return;
+  }
+  state.reviewSubmitting = true;
+  setReviewFormBusy(true);
+  try {
+    if (state.config.demo) {
+      await wait(260);
+    } else {
+      if (!state.publicClient) state.publicClient = createReader(state.config);
+      const { error } = await state.publicClient.from("reviews").insert({
+        name: result.review.name,
+        rating: result.review.rating,
+        comment: result.review.comment,
+      });
+      if (error) throw error;
+    }
+    try {
+      window.localStorage.setItem(REVIEW_STORAGE_KEY, String(Date.now()));
+    } catch {
+      // El envío ya fue aceptado aunque el navegador no permita almacenar la marca.
+    }
+    resetReviewForm();
+    state.reviewReadyAt = performance.now();
+    setReviewFormMessage("Gracias. Tu reseña quedó pendiente de aprobación.", "success");
+  } catch {
+    setReviewFormMessage("No pudimos enviar la reseña. Intentá nuevamente en unos minutos.");
+  } finally {
+    state.reviewSubmitting = false;
+    setReviewFormBusy(false);
+  }
+}
+
 function renderPage(model) {
   state.content = model.content;
   state.photos = model.photos;
@@ -676,7 +1073,10 @@ function renderPage(model) {
   renderGallerySection(model.content);
   renderGallery();
   renderEquipment(model.content);
+  renderVideos(model.content);
+  renderAvailability(model.content);
   renderLocation(model.content);
+  prepareReviewsSection(model.content);
   renderContact(model.content);
   $("#footer-year").textContent = String(new Date().getFullYear());
 }
@@ -859,11 +1259,62 @@ async function copyToClipboard(text) {
   if (!copied) throw new Error("copy_failed");
 }
 
+function openVideoDialog(videoId) {
+  const embedUrl = youtubeEmbedUrl(videoId);
+  const watchUrl = youtubeWatchUrl(videoId);
+  if (!embedUrl || !watchUrl) return;
+  const dialog = $("#video-dialog");
+  const player = $("#video-dialog-player");
+  if (!dialog || !player) return;
+  const video = state.content?.videos?.find((item) => item.youtubeId === videoId);
+  const title = video?.title || "Video de la casa";
+  $("#video-dialog-title").textContent = title;
+  const direct = $("#video-dialog-link");
+  if (direct) direct.setAttribute("href", watchUrl);
+  setChildren(player);
+  player.append(
+    el("iframe", {
+      class: "video-dialog__frame",
+      src: embedUrl,
+      title: `Video: ${title}`,
+      allow: "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share",
+      allowfullscreen: true,
+      referrerpolicy: "strict-origin-when-cross-origin",
+    }),
+  );
+  if (!dialog.open) dialog.showModal();
+  lockScroll(true);
+}
+
+function closeVideoDialog() {
+  const dialog = $("#video-dialog");
+  if (dialog?.open) dialog.close();
+}
+
+function bindVideoDialog() {
+  const dialog = $("#video-dialog");
+  if (!dialog) return;
+  $("#video-dialog-close").addEventListener("click", closeVideoDialog);
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) closeVideoDialog();
+  });
+  dialog.addEventListener("close", () => {
+    setChildren($("#video-dialog-player"));
+    lockScroll(false);
+  });
+}
+
 /* ---------- Eventos estáticos ---------- */
 
 function bindStaticUi() {
   bindMenu();
   bindLightbox();
+  bindVideoDialog();
+  $("#videos-grid").addEventListener("click", (event) => {
+    const trigger = event.target instanceof Element ? event.target.closest("[data-video-id]") : null;
+    if (trigger) openVideoDialog(trigger.dataset.videoId);
+  });
+  $("#review-form").addEventListener("submit", handleReviewSubmit);
 
   $("#gallery-filters").addEventListener("click", (event) => {
     const button = event.target instanceof Element ? event.target.closest(".filter") : null;
@@ -920,6 +1371,7 @@ async function init() {
     }
     renderPage(model);
     showSite();
+    if (state.content?.reviews?.enabled) void loadLandingReviews();
   } catch {
     showState("fatal");
   }

@@ -1,5 +1,6 @@
 import {
   AC_MODES,
+  AVAILABILITY_STATUSES,
   CATEGORY_IDS,
   CONTENT_MAX_BYTES,
   LIMITS,
@@ -11,6 +12,8 @@ import {
   NEARBY_DRAFT_PREFIX,
   REFERENCE_LOCATION_INTRO,
   REFERENCE_MAP_URL,
+  REVIEW_LIMITS,
+  REVIEW_STATUSES,
   categoryLabel,
   cleanLine,
   cleanText,
@@ -22,6 +25,8 @@ import {
   normalizeCategoryLabel,
   normalizeCategorySlug,
   normalizePhotoRow,
+  normalizeReviewInput,
+  normalizeReviewRow,
   nearbyDraftSuggestions,
   prepareContentForSave,
   resolvePhotoUrl,
@@ -44,7 +49,7 @@ import {
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 
-const TABS = ["contenido", "galeria", "equipamiento", "ubicacion"];
+const TABS = ["contenido", "galeria", "equipamiento", "ubicacion", "videos", "resenas", "disponibilidad"];
 const TAB_COPY = {
   contenido: {
     title: "Contenido de la casa",
@@ -61,6 +66,18 @@ const TAB_COPY = {
   ubicacion: {
     title: "Ubicación y contacto",
     intro: "Configurá el mapa, los puntos de cercanía y los canales de contacto directo.",
+  },
+  videos: {
+    title: "Videos de YouTube",
+    intro: "Agregá videos opcionales. Si no hay ninguno, la sección no aparece en la landing.",
+  },
+  resenas: {
+    title: "Reseñas de clientes",
+    intro: "Decidí si la sección se muestra y moderá las reseñas antes de publicarlas.",
+  },
+  disponibilidad: {
+    title: "Disponibilidad y precios",
+    intro: "Cargá tarifas de referencia y rangos de fechas. La sección solo se muestra si activás el interruptor.",
   },
 };
 
@@ -84,10 +101,47 @@ const state = {
   cropDrag: null,
   confirmAction: null,
   loginBusy: false,
+  reviews: [],
+  reviewsBusy: false,
+  reviewsError: "",
+  reviewDraft: null,
 };
 const demoBlobUrls = new Set();
 let fieldSequence = 0;
 let photoFileSequence = 0;
+const REVIEW_COLUMNS = "id,name,rating,comment,status,created_at,updated_at,approved_at";
+const DEMO_REVIEWS = [
+  {
+    id: "demo-review-1",
+    name: "Lucía y Mateo",
+    rating: 5,
+    comment: "La casa es todavía más linda que en las fotos. Todo estaba impecable y el jardín fue el lugar favorito de la estadía.",
+    status: "approved",
+    created_at: "2026-11-18T15:20:00.000Z",
+    updated_at: "2026-11-18T15:20:00.000Z",
+    approved_at: "2026-11-19T10:00:00.000Z",
+  },
+  {
+    id: "demo-review-2",
+    name: "Sofía",
+    rating: 4,
+    comment: "Muy cómoda para cuatro personas y bien ubicada. La atención fue rápida y amable desde el primer mensaje.",
+    status: "pending",
+    created_at: "2026-12-02T11:05:00.000Z",
+    updated_at: "2026-12-02T11:05:00.000Z",
+    approved_at: null,
+  },
+  {
+    id: "demo-review-3",
+    name: "Martín",
+    rating: 5,
+    comment: "Volveríamos sin dudarlo. El living y la luz de la tarde hacen que sea difícil querer salir.",
+    status: "hidden",
+    created_at: "2026-11-01T18:40:00.000Z",
+    updated_at: "2026-11-02T09:15:00.000Z",
+    approved_at: "2026-11-02T09:15:00.000Z",
+  },
+];
 
 function wait(ms) {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
@@ -139,6 +193,9 @@ function tabForPath(path) {
   if (path === "gallery.title" || path === "gallery.intro") return "galeria";
   if (path.startsWith("equipment.")) return "equipamiento";
   if (path.startsWith("location.") || path.startsWith("contact.")) return "ubicacion";
+  if (path.startsWith("videos.")) return "videos";
+  if (path.startsWith("reviews.")) return "resenas";
+  if (path.startsWith("availability.")) return "disponibilidad";
   return "contenido";
 }
 
@@ -365,6 +422,54 @@ const REPEATERS = {
     fields: (path) => [
       makeField({ label: "Nombre", path: `${path}.name`, placeholder: "Ej.: Río / balneario", maxlength: LIMITS.nearbyName, required: true }),
       makeField({ label: "Referencia", path: `${path}.detail`, type: "textarea", rows: 2, placeholder: "Ej.: Referencia a verificar (sin distancia confirmada).", maxlength: LIMITS.nearbyDetail }),
+    ],
+  },
+  videos: {
+    path: "videos",
+    title: "Videos de YouTube",
+    desc: "Opcional. Pegá el enlace de cada video; el título puede quedar vacío. La sección se oculta si no hay ningún video válido.",
+    addLabel: "Agregar video",
+    empty: "Todavía no cargaste videos.",
+    label: (index) => `Video ${index + 1}`,
+    create: () => ({ id: newId("video"), title: "", link: "" }),
+    fields: (path) => [
+      makeField({ label: "Título (opcional)", path: `${path}.title`, placeholder: "Ej.: Una tarde en Casa Los Talas", maxlength: LIMITS.videoTitle }),
+      makeField({
+        label: "Enlace de YouTube",
+        path: `${path}.link`,
+        placeholder: "https://youtu.be/...",
+        maxlength: LIMITS.videoLink,
+        hint: "Acepta youtu.be, /shorts/, watch?v= o /embed/ por HTTPS. El reproductor usa youtube-nocookie y el video se abre en un modal.",
+      }),
+    ],
+  },
+  prices: {
+    path: "availability.prices",
+    title: "Precios de referencia",
+    desc: "Opcional. Cargá los períodos que quieras mostrar. Las filas vacías no bloquean el guardado.",
+    addLabel: "Agregar precio",
+    empty: "Todavía no cargaste precios de referencia.",
+    label: (index) => `Precio ${index + 1}`,
+    create: () => ({ id: newId("price"), period: "", amount: "", note: "" }),
+    fields: (path) => [
+      makeField({ label: "Período", path: `${path}.period`, placeholder: "Ej.: Por noche", maxlength: LIMITS.pricePeriod, required: true }),
+      makeField({ label: "Precio", path: `${path}.amount`, placeholder: "Ej.: $ 120.000", maxlength: LIMITS.priceAmount, required: true }),
+      makeField({ label: "Nota (opcional)", path: `${path}.note`, placeholder: "Ej.: Mínimo 2 noches", maxlength: LIMITS.priceNote }),
+    ],
+  },
+  availabilityRanges: {
+    path: "availability.ranges",
+    title: "Fechas disponibles y ocupadas",
+    desc: "Cargá rangos con fecha de inicio y fin. Las fechas que no cargues no se muestran como disponibles ni ocupadas.",
+    addLabel: "Agregar rango",
+    empty: "Todavía no cargaste rangos de fechas.",
+    label: (index) => `Rango ${index + 1}`,
+    create: () => ({ id: newId("range"), start: "", end: "", status: "available", note: "" }),
+    fields: (path) => [
+      makeField({ label: "Desde", path: `${path}.start`, type: "date", required: true }),
+      makeField({ label: "Hasta", path: `${path}.end`, type: "date", required: true }),
+      makeField({ label: "Estado", path: `${path}.status`, type: "select", options: AVAILABILITY_STATUSES, required: true }),
+      makeField({ label: "Nota (opcional)", path: `${path}.note`, placeholder: "Ej.: Cambio de sábanas incluido", maxlength: LIMITS.availabilityNote }),
     ],
   },
 };
@@ -663,6 +768,104 @@ function buildPanels() {
       ]),
     ]),
   );
+
+  const videosPanel = $("#panel-videos");
+  setChildren(videosPanel, el("div", { class: "panel-section" }, createRepeater("videos")));
+
+  const reviewsPanel = $("#panel-resenas");
+  setChildren(reviewsPanel, ...buildReviewsPanel());
+
+  const availabilityPanel = $("#panel-disponibilidad");
+  setChildren(
+    availabilityPanel,
+    panelSection("Visibilidad y tarifas", "Si el interruptor está apagado, el bloque completo no aparece en la landing. Las fechas no cargadas no se muestran como disponibles ni ocupadas.", [
+      fieldGrid([
+        makeCheckbox({
+          label: "Mostrar disponibilidad y precios en la landing",
+          description: "La información es orientativa y se actualiza manualmente. No procesa reservas.",
+          path: "availability.enabled",
+          wide: true,
+        }),
+      ]),
+    ]),
+    el("div", { class: "panel-section" }, createRepeater("prices")),
+    el("div", { class: "panel-section" }, createRepeater("availabilityRanges")),
+  );
+}
+
+function buildReviewsPanel() {
+  const ratingSelect = el(
+    "select",
+    { id: "review-rating", class: "field__control" },
+    ...[5, 4, 3, 2, 1].map((value) => el("option", { value: String(value), text: `${value} ${value === 1 ? "estrella" : "estrellas"}` })),
+  );
+  return [
+    panelSection("Visibilidad de reseñas", "Cuando el interruptor está activo, la landing muestra las reseñas aprobadas y el formulario para enviar una nueva. Las reseñas nuevas siempre quedan pendientes de moderación.", [
+      fieldGrid([
+        makeCheckbox({
+          label: "Mostrar reseñas en la landing",
+          description: "Si lo desactivás, la sección y el formulario dejan de mostrarse. Las reseñas guardadas no se borran.",
+          path: "reviews.enabled",
+          wide: true,
+        }),
+      ]),
+    ]),
+    panelSection("Moderación de reseñas", "Aprobá, editá, ocultá o eliminá reseñas. Las pendientes y ocultas no son visibles en la landing.", [
+      el(
+        "div",
+        { class: "review-admin-toolbar" },
+        el("p", { id: "review-summary", class: "field__hint", "aria-live": "polite", text: "Cargando reseñas…" }),
+        el(
+          "button",
+          { id: "review-add-button", class: "button button--outline button--sm", type: "button" },
+          icon("plus", { size: 16 }),
+          "Agregar reseña manual",
+        ),
+      ),
+      el("div", { id: "review-admin-message", class: "form-message", role: "status", hidden: true }),
+      el("div", { id: "review-list", class: "review-admin-list", "aria-live": "polite" }),
+      el(
+        "div",
+        { id: "review-form", class: "review-admin-form", role: "group", "aria-labelledby": "review-form-title", hidden: true },
+        el("h3", { id: "review-form-title", class: "repeater__title", text: "Agregar reseña manual" }),
+        el(
+          "div",
+          { class: "field-grid" },
+          el(
+            "div",
+            { class: "field" },
+            el("label", { class: "field__label", for: "review-name", text: "Nombre" }),
+            el("input", { id: "review-name", class: "field__control", type: "text", maxlength: String(REVIEW_LIMITS.nameMax), autocomplete: "off", required: true }),
+          ),
+          el(
+            "div",
+            { class: "field" },
+            el("label", { class: "field__label", for: "review-rating", text: "Calificación" }),
+            ratingSelect,
+          ),
+          el(
+            "div",
+            { class: "field field--wide" },
+            el("label", { class: "field__label", for: "review-comment", text: "Comentario" }),
+            el("textarea", {
+              id: "review-comment",
+              class: "field__control",
+              rows: "4",
+              maxlength: String(REVIEW_LIMITS.commentMax),
+              required: true,
+            }),
+          ),
+          el("p", { id: "review-form-message", class: "form-message field--wide", role: "alert", hidden: true }),
+          el(
+            "div",
+            { class: "review-admin-form__actions field--wide" },
+            el("button", { id: "review-submit", class: "button button--accent button--sm", type: "button" }, icon("save", { size: 16 }), "Guardar reseña"),
+            el("button", { id: "review-cancel", class: "button button--ghost button--sm", type: "button", text: "Cancelar" }),
+          ),
+        ),
+      ),
+    ]),
+  ];
 }
 
 /* ---------- Pestañas y estado de guardado ---------- */
@@ -825,6 +1028,7 @@ function applyWorkspaceData({ contentRow, photos }) {
   activateTab("contenido", { scroll: false });
   hideFormMessage();
   refreshDirtyUi();
+  void loadAdminReviews();
 }
 
 async function reloadWorkspaceFromServer() {
@@ -1003,6 +1207,7 @@ async function startDemoWorkspace() {
   hideFormMessage();
   refreshDirtyUi();
   showView("workspace");
+  void loadAdminReviews();
 }
 
 /* ---------- Guardar contenido ---------- */
@@ -1165,6 +1370,356 @@ async function handleListAction(button) {
     if (!moved) return;
     const nextButton = $(`[data-list-action="move-item"][data-list="${key}"][data-index="${target}"][data-dir="${direction}"]`);
     if (nextButton) focusWithoutScroll(nextButton);
+  }
+}
+
+/* ---------- Moderación de reseñas ---------- */
+
+function sortReviewsForAdmin(list) {
+  const order = { pending: 0, approved: 1, hidden: 2 };
+  return list.slice().sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9) || String(b.created_at).localeCompare(String(a.created_at)));
+}
+
+function formatAdminReviewDate(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  try {
+    return new Intl.DateTimeFormat("es-AR", { day: "2-digit", month: "short", year: "numeric" }).format(date);
+  } catch {
+    return "";
+  }
+}
+
+function reviewLoadErrorMessage(error) {
+  const code = String(error?.code ?? "");
+  const message = String(error?.message ?? "").toLowerCase();
+  if (
+    code === "42P01" ||
+    code === "PGRST205" ||
+    message.includes("schema cache") ||
+    (message.includes("reviews") && (message.includes("does not exist") || message.includes("not found") || message.includes("could not find")))
+  ) {
+    return "No pudimos cargar las reseñas. Aplicá la migración 202612200003_reviews.sql en Supabase y recargá el panel.";
+  }
+  return "No pudimos cargar las reseñas. Revisá tu conexión e intentá de nuevo.";
+}
+
+async function loadAdminReviews() {
+  if (!state.workspaceActive) return;
+  state.reviewsBusy = true;
+  state.reviewsError = "";
+  state.reviews = [];
+  renderReviewAdmin();
+  try {
+    if (state.demo) {
+      await wait(150);
+      state.reviews = sortReviewsForAdmin(DEMO_REVIEWS.map((review) => ({ ...review })));
+    } else {
+      const { data, error } = await state.client.from("reviews").select(REVIEW_COLUMNS).order("created_at", { ascending: false });
+      if (error) throw error;
+      state.reviews = sortReviewsForAdmin((data ?? []).map((row) => normalizeReviewRow(row)).filter(Boolean));
+    }
+  } catch (error) {
+    state.reviews = [];
+    state.reviewsError = reviewLoadErrorMessage(error);
+  } finally {
+    state.reviewsBusy = false;
+    renderReviewAdmin();
+  }
+}
+
+function reviewActionButton(action, reviewId, label, iconName = "") {
+  return el(
+    "button",
+    {
+      class: `button button--outline button--sm ${action === "delete" ? "review-admin-card__delete" : ""}`,
+      type: "button",
+      dataset: { reviewAction: action, reviewId },
+      disabled: state.reviewsBusy,
+    },
+    iconName ? icon(iconName, { size: 16 }) : null,
+    label,
+  );
+}
+
+function reviewAdminCard(review) {
+  const created = formatAdminReviewDate(review.created_at);
+  return el(
+    "article",
+    { class: "review-admin-card", dataset: { reviewId: review.id, status: review.status } },
+    el(
+      "div",
+      { class: "review-admin-card__top" },
+      el(
+        "div",
+        {},
+        el("h3", { class: "review-admin-card__name", text: review.name }),
+        el("p", {
+          class: "review-admin-card__meta",
+          text: `${"★".repeat(review.rating)}${"☆".repeat(5 - review.rating)} · ${review.rating} de 5${created ? ` · ${created}` : ""}`,
+        }),
+      ),
+      el("span", { class: `review-admin-card__status review-admin-card__status--${review.status}`, text: REVIEW_STATUSES[review.status] ?? review.status }),
+    ),
+    el("p", { class: "review-admin-card__comment", text: review.comment }),
+    el(
+      "div",
+      { class: "review-admin-card__actions" },
+      review.status !== "approved" ? reviewActionButton("approve", review.id, "Aprobar", "check") : null,
+      review.status !== "hidden" ? reviewActionButton("hide", review.id, "Ocultar") : null,
+      reviewActionButton("edit", review.id, "Editar", "edit"),
+      reviewActionButton("delete", review.id, "Eliminar", "trash"),
+    ),
+  );
+}
+
+function renderReviewAdmin() {
+  const summary = $("#review-summary");
+  const list = $("#review-list");
+  if (!summary || !list) return;
+  const message = $("#review-admin-message");
+  if (message) {
+    message.hidden = !state.reviewsError;
+    message.textContent = state.reviewsError || "";
+  }
+  const pending = state.reviews.filter((review) => review.status === "pending").length;
+  const approved = state.reviews.filter((review) => review.status === "approved").length;
+  const hidden = state.reviews.filter((review) => review.status === "hidden").length;
+  summary.textContent = state.reviewsBusy
+    ? "Actualizando reseñas…"
+    : state.reviewsError
+      ? "No se pudieron cargar las reseñas."
+      : `${pending} ${pending === 1 ? "pendiente" : "pendientes"} · ${approved} ${approved === 1 ? "aprobada" : "aprobadas"} · ${hidden} ${hidden === 1 ? "oculta" : "ocultas"}`;
+  list.setAttribute("aria-busy", String(state.reviewsBusy));
+  if (state.reviewsBusy && !state.reviews.length) {
+    setChildren(list, el("p", { class: "repeater__empty", text: "Cargando reseñas…" }));
+  } else if (!state.reviewsError && !state.reviews.length) {
+    setChildren(list, el("p", { class: "repeater__empty", text: "Todavía no hay reseñas. Podés agregar una manual o esperar las que envíen desde la landing." }));
+  } else if (!state.reviewsError) {
+    setChildren(list, ...state.reviews.map(reviewAdminCard));
+  } else {
+    setChildren(list);
+  }
+  const add = $("#review-add-button");
+  if (add) add.disabled = state.reviewsBusy;
+  const submit = $("#review-submit");
+  if (submit) submit.disabled = state.reviewsBusy;
+  const cancel = $("#review-cancel");
+  if (cancel) cancel.disabled = state.reviewsBusy;
+}
+
+function setReviewsBusy(busy) {
+  state.reviewsBusy = Boolean(busy);
+  renderReviewAdmin();
+}
+
+function hideReviewFormMessage() {
+  const node = $("#review-form-message");
+  if (!node) return;
+  node.hidden = true;
+  node.textContent = "";
+}
+
+function showReviewFormMessage(message) {
+  const node = $("#review-form-message");
+  if (!node) return;
+  node.textContent = message;
+  node.hidden = false;
+}
+
+function clearReviewEditorFields() {
+  const name = $("#review-name");
+  const rating = $("#review-rating");
+  const comment = $("#review-comment");
+  if (name) name.value = "";
+  if (rating) rating.value = "5";
+  if (comment) comment.value = "";
+  for (const id of ["#review-name", "#review-rating", "#review-comment"]) {
+    const control = $(id);
+    if (control) control.removeAttribute("aria-invalid");
+  }
+}
+
+function closeReviewEditor() {
+  state.reviewDraft = null;
+  const form = $("#review-form");
+  if (form) {
+    form.hidden = true;
+    clearReviewEditorFields();
+  }
+  hideReviewFormMessage();
+}
+
+function openReviewEditor(review = null) {
+  if (state.reviewsBusy) return;
+  state.reviewDraft = review ? { mode: "edit", id: review.id } : { mode: "add" };
+  const form = $("#review-form");
+  if (!form) return;
+  form.hidden = false;
+  clearReviewEditorFields();
+  $("#review-form-title").textContent = review ? "Editar reseña" : "Agregar reseña manual";
+  $("#review-name").value = review?.name ?? "";
+  $("#review-rating").value = String(review?.rating ?? 5);
+  $("#review-comment").value = review?.comment ?? "";
+  hideReviewFormMessage();
+  for (const id of ["#review-name", "#review-rating", "#review-comment"]) {
+    const control = $(id);
+    if (control) control.removeAttribute("aria-invalid");
+  }
+  window.requestAnimationFrame(() => {
+    form.scrollIntoView({ block: "center", behavior: prefersReducedMotion() ? "auto" : "smooth" });
+    focusWithoutScroll($("#review-name"));
+  });
+}
+
+function upsertReviewInState(row) {
+  const index = state.reviews.findIndex((review) => review.id === row.id);
+  if (index >= 0) state.reviews[index] = row;
+  else state.reviews.unshift(row);
+  state.reviews = sortReviewsForAdmin(state.reviews);
+}
+
+async function handleReviewFormSubmit(event) {
+  event.preventDefault();
+  if (state.reviewsBusy || !state.reviewDraft) return;
+  hideReviewFormMessage();
+  const result = normalizeReviewInput({
+    name: $("#review-name").value,
+    rating: Number($("#review-rating").value),
+    comment: $("#review-comment").value,
+  });
+  for (const id of ["#review-name", "#review-rating", "#review-comment"]) {
+    const control = $(id);
+    if (control) control.removeAttribute("aria-invalid");
+  }
+  if (!result.ok) {
+    const first = result.errors[0];
+    const target = first?.field === "rating" ? $("#review-rating") : first?.field === "comment" ? $("#review-comment") : $("#review-name");
+    if (target) {
+      target.setAttribute("aria-invalid", "true");
+      focusWithoutScroll(target);
+    }
+    showReviewFormMessage(first?.message ?? "Revisá los datos de la reseña.");
+    return;
+  }
+  const draft = state.reviewDraft;
+  setReviewsBusy(true);
+  try {
+    const now = new Date().toISOString();
+    let saved;
+    if (state.demo) {
+      await wait(160);
+      if (draft.mode === "edit") {
+        const existing = state.reviews.find((review) => review.id === draft.id);
+        if (!existing) throw Object.assign(new Error("missing"), { code: "review_missing" });
+        saved = { ...existing, ...result.review, updated_at: now };
+      } else {
+        saved = {
+          id: newId("review"),
+          ...result.review,
+          status: "approved",
+          created_at: now,
+          updated_at: now,
+          approved_at: now,
+        };
+      }
+    } else if (draft.mode === "edit") {
+      const { data, error } = await state.client.from("reviews").update(result.review).eq("id", draft.id).select(REVIEW_COLUMNS).single();
+      if (error || !data) throw error ?? new Error("review_update");
+      saved = normalizeReviewRow(data);
+      if (!saved) throw new Error("review_update");
+    } else {
+      const { data, error } = await state.client
+        .from("reviews")
+        .insert({ ...result.review, status: "approved", approved_at: now })
+        .select(REVIEW_COLUMNS)
+        .single();
+      if (error || !data) throw error ?? new Error("review_insert");
+      saved = normalizeReviewRow(data);
+      if (!saved) throw new Error("review_insert");
+    }
+    upsertReviewInState(saved);
+    closeReviewEditor();
+    renderReviewAdmin();
+    announce(draft.mode === "edit" ? "Reseña actualizada." : "Reseña manual agregada como aprobada.", { timeout: 3800 });
+  } catch {
+    showReviewFormMessage("No pudimos guardar la reseña. Intentá nuevamente.");
+  } finally {
+    setReviewsBusy(false);
+  }
+}
+
+async function setReviewStatus(review, nextStatus) {
+  if (state.reviewsBusy) return;
+  setReviewsBusy(true);
+  try {
+    const now = new Date().toISOString();
+    const patch = {
+      status: nextStatus,
+      approved_at: nextStatus === "approved" ? now : null,
+    };
+    let saved;
+    if (state.demo) {
+      await wait(150);
+      saved = { ...review, ...patch, updated_at: now };
+    } else {
+      const { data, error } = await state.client.from("reviews").update(patch).eq("id", review.id).select(REVIEW_COLUMNS).single();
+      if (error || !data) throw error ?? new Error("review_status");
+      saved = normalizeReviewRow(data);
+      if (!saved) throw new Error("review_status");
+    }
+    upsertReviewInState(saved);
+    renderReviewAdmin();
+    announce(nextStatus === "approved" ? "Reseña aprobada. Ya se muestra en la landing si el interruptor está activo." : "Reseña oculta. Ya no se muestra en la landing.", {
+      timeout: 4200,
+    });
+  } catch {
+    announce("No pudimos actualizar la reseña. Intentá nuevamente.", { tone: "error", timeout: 5200 });
+  } finally {
+    setReviewsBusy(false);
+  }
+}
+
+async function deleteReviewById(id) {
+  if (state.reviewsBusy) return;
+  setReviewsBusy(true);
+  try {
+    if (state.demo) {
+      await wait(150);
+    } else {
+      const { error } = await state.client.from("reviews").delete().eq("id", id);
+      if (error) throw error;
+    }
+    state.reviews = state.reviews.filter((review) => review.id !== id);
+    if (state.reviewDraft?.id === id) closeReviewEditor();
+    renderReviewAdmin();
+    announce("Reseña eliminada.", { timeout: 3500 });
+  } catch {
+    announce("No pudimos eliminar la reseña. Intentá nuevamente.", { tone: "error", timeout: 5200 });
+  } finally {
+    setReviewsBusy(false);
+  }
+}
+
+function handleReviewListClick(event) {
+  const button = event.target instanceof Element ? event.target.closest("[data-review-action]") : null;
+  if (!button || state.reviewsBusy) return;
+  const review = state.reviews.find((item) => item.id === button.dataset.reviewId);
+  if (!review) return;
+  const action = button.dataset.reviewAction;
+  if (action === "edit") openReviewEditor(review);
+  else if (action === "approve") void setReviewStatus(review, "approved");
+  else if (action === "hide") void setReviewStatus(review, "hidden");
+  else if (action === "delete") {
+    openConfirmDialog({
+      title: "Eliminar reseña",
+      message: `¿Eliminar la reseña de “${review.name}”? Esta acción no se puede deshacer.`,
+      acceptLabel: "Eliminar reseña",
+      onAccept: async () => {
+        await deleteReviewById(review.id);
+      },
+    });
   }
 }
 
@@ -2345,6 +2900,17 @@ function bindEvents() {
     else if (photoButton.dataset.photoAction === "move") await movePhoto(photoId, index + Number(photoButton.dataset.dir));
     else if (photoButton.dataset.photoAction === "cover") await movePhoto(photoId, 0, { cover: true });
   });
+
+  $("#review-add-button").addEventListener("click", () => openReviewEditor());
+  $("#review-cancel").addEventListener("click", closeReviewEditor);
+  $("#review-submit").addEventListener("click", handleReviewFormSubmit);
+  $("#review-form").addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
+      event.preventDefault();
+      void handleReviewFormSubmit(event);
+    }
+  });
+  $("#review-list").addEventListener("click", handleReviewListClick);
 
   $("#discard-button").addEventListener("click", handleDiscard);
   $("#logout-button").addEventListener("click", handleLogout);

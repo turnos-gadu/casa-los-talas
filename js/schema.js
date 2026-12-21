@@ -49,6 +49,11 @@ export const LIMITS = Object.freeze({
   aboutBody: 1600,
   galleryTitle: 120,
   galleryIntro: 500,
+  videoTitle: 100,
+  videoLink: 2048,
+  availabilityNote: 120,
+  maxPriceRows: 8,
+  maxAvailabilityRanges: 80,
   equipmentTitle: 120,
   equipmentIntro: 500,
   acSpace: 80,
@@ -89,10 +94,135 @@ export const NEARBY_DRAFT_NAMES = Object.freeze([
   "Negocios / almacén / súper",
   "Centro / servicios",
 ]);
+export const YOUTUBE_ID_PATTERN = /^[A-Za-z0-9_-]{11}$/;
+export const YOUTUBE_HOSTS = Object.freeze(["youtu.be", "www.youtu.be", "www.youtube.com", "youtube.com", "m.youtube.com", "www.youtube-nocookie.com", "youtube-nocookie.com"]);
+export const AVAILABILITY_STATUSES = Object.freeze([
+  { id: "available", label: "Disponible" },
+  { id: "occupied", label: "Ocupado" },
+]);
+export const AVAILABILITY_STATUS_IDS = Object.freeze(AVAILABILITY_STATUSES.map((status) => status.id));
+export const REVIEW_STATUSES = Object.freeze({
+  pending: "Pendiente",
+  approved: "Aprobada",
+  hidden: "Oculta",
+});
+export const REVIEW_STATUS_IDS = Object.freeze(Object.keys(REVIEW_STATUSES));
+export const REVIEW_LIMITS = Object.freeze({
+  nameMin: 2,
+  nameMax: 60,
+  commentMin: 5,
+  commentMax: 800,
+  ratingMin: 1,
+  ratingMax: 5,
+});
 
 /** Filas orientativas para verificar: nunca incluyen distancias ni comercios confirmados. */
 export function nearbyDraftSuggestions() {
   return NEARBY_DRAFT_NAMES.map((name) => ({ name, detail: NEARBY_DRAFT_DETAIL }));
+}
+
+/** Extrae un ID de 11 caracteres sólo de hosts oficiales de YouTube por HTTPS. */
+export function youtubeVideoId(value) {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "";
+  if (YOUTUBE_ID_PATTERN.test(raw)) return raw;
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    return "";
+  }
+  if (url.protocol !== "https:" || url.username || url.password || url.port) return "";
+  const host = url.hostname.toLowerCase();
+  if (!YOUTUBE_HOSTS.includes(host)) return "";
+  const parts = url.pathname.split("/").filter(Boolean);
+  let id = "";
+  if (host === "youtu.be" || host === "www.youtu.be") id = parts[0] ?? "";
+  else if (parts[0] === "watch") id = url.searchParams.get("v") ?? "";
+  else if (["shorts", "embed", "live"].includes(parts[0])) id = parts[1] ?? "";
+  return YOUTUBE_ID_PATTERN.test(id) ? id : "";
+}
+
+export function youtubeWatchUrl(id) {
+  return YOUTUBE_ID_PATTERN.test(String(id ?? "")) ? `https://www.youtube.com/watch?v=${id}` : "";
+}
+
+export function youtubeEmbedUrl(id, { autoplay = true } = {}) {
+  if (!YOUTUBE_ID_PATTERN.test(String(id ?? ""))) return "";
+  return `https://www.youtube-nocookie.com/embed/${id}?${autoplay ? "autoplay=1&" : ""}rel=0&playsinline=1`;
+}
+
+export function isValidIsoDate(value) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value ?? ""));
+  if (!match) return false;
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  return date.getUTCFullYear() === Number(match[1]) && date.getUTCMonth() === Number(match[2]) - 1 && date.getUTCDate() === Number(match[3]);
+}
+
+function coerceAvailabilityPrices(value, forPublic) {
+  const prices = listOfObjects(value)
+    .slice(0, LIMITS.maxPriceRows)
+    .map((item, index) => ({
+      id: cleanLine(item.id, 80) || `price-${index + 1}`,
+      period: cleanLine(item.period, LIMITS.pricePeriod),
+      amount: cleanLine(item.amount, LIMITS.priceAmount),
+      note: cleanLine(item.note, LIMITS.priceNote),
+    }));
+  return forPublic ? prices.filter((item) => item.period && item.amount) : prices;
+}
+
+function coerceAvailabilityRanges(value, forPublic) {
+  const ranges = listOfObjects(value)
+    .slice(0, LIMITS.maxAvailabilityRanges)
+    .map((item, index) => ({
+      id: cleanLine(item.id, 80) || `range-${index + 1}`,
+      start: cleanLine(item.start, 10),
+      end: cleanLine(item.end, 10),
+      status: AVAILABILITY_STATUS_IDS.includes(item.status) ? item.status : "available",
+      note: cleanLine(item.note, LIMITS.availabilityNote),
+    }));
+  if (!forPublic) return ranges;
+  return ranges
+    .filter((item) => isValidIsoDate(item.start) && isValidIsoDate(item.end) && item.start <= item.end)
+    .sort((a, b) => a.start.localeCompare(b.start) || a.end.localeCompare(b.end));
+}
+
+export function normalizeReviewInput(input) {
+  const source = input && typeof input === "object" ? input : {};
+  const name = cleanLine(source.name, REVIEW_LIMITS.nameMax + 1);
+  const comment = cleanText(source.comment, REVIEW_LIMITS.commentMax + 1);
+  const rating = Number(source.rating);
+  const errors = [];
+  if (name.length < REVIEW_LIMITS.nameMin || name.length > REVIEW_LIMITS.nameMax || /[<>]/.test(name)) {
+    errors.push({ field: "name", message: "Escribí tu nombre (entre 2 y 60 caracteres, sin etiquetas HTML)." });
+  }
+  if (!Number.isInteger(rating) || rating < REVIEW_LIMITS.ratingMin || rating > REVIEW_LIMITS.ratingMax) {
+    errors.push({ field: "rating", message: "Elegí una calificación de 1 a 5 estrellas." });
+  }
+  if (comment.length < REVIEW_LIMITS.commentMin || comment.length > REVIEW_LIMITS.commentMax || /[<>]/.test(comment)) {
+    errors.push({ field: "comment", message: "Contá tu experiencia en 5 a 800 caracteres, sin etiquetas HTML." });
+  }
+  return { ok: errors.length === 0, errors, review: errors.length ? null : { name, rating, comment } };
+}
+
+export function normalizeReviewRow(row) {
+  if (!row || typeof row !== "object") return null;
+  const name = cleanLine(row.name, REVIEW_LIMITS.nameMax);
+  const comment = cleanText(row.comment, REVIEW_LIMITS.commentMax);
+  const rating = Number(row.rating);
+  if (name.length < REVIEW_LIMITS.nameMin || comment.length < REVIEW_LIMITS.commentMin) return null;
+  if (!Number.isInteger(rating) || rating < REVIEW_LIMITS.ratingMin || rating > REVIEW_LIMITS.ratingMax) return null;
+  if (!REVIEW_STATUS_IDS.includes(row.status)) return null;
+  return {
+    id: String(row.id ?? "").slice(0, 80),
+    name,
+    rating,
+    comment,
+    status: row.status,
+    created_at: typeof row.created_at === "string" ? row.created_at.slice(0, 40) : "",
+    updated_at: typeof row.updated_at === "string" ? row.updated_at.slice(0, 40) : "",
+    approved_at: typeof row.approved_at === "string" ? row.approved_at.slice(0, 40) : null,
+  };
 }
 
 export function cleanText(value, max = 500) {
@@ -572,6 +702,25 @@ function coerceContent(raw, { forPublic = false } = {}) {
       intro: cleanText(gallery.intro, LIMITS.galleryIntro),
       customCategories: normalizeCustomCategories(gallery.customCategories),
     },
+    videos: listOfObjects(r.videos)
+      .slice(0, LIMITS.maxListItems)
+      .map((item, index) => {
+        const rawLink = cleanLine(item.link, LIMITS.videoLink);
+        const youtubeId = youtubeVideoId(rawLink);
+        return {
+          id: cleanLine(item.id, 80) || `video-${index + 1}`,
+          title: cleanLine(item.title, LIMITS.videoTitle),
+          link: forPublic ? (youtubeId ? youtubeWatchUrl(youtubeId) : "") : rawLink,
+          youtubeId,
+        };
+      })
+      .filter((video) => !forPublic || video.youtubeId),
+    reviews: { enabled: r.reviews?.enabled === true },
+    availability: {
+      enabled: r.availability?.enabled === true,
+      prices: coerceAvailabilityPrices(r.availability?.prices, forPublic),
+      ranges: coerceAvailabilityRanges(r.availability?.ranges, forPublic),
+    },
     equipment: {
       title: cleanLine(equipment.title, LIMITS.equipmentTitle),
       intro: cleanText(equipment.intro, LIMITS.equipmentIntro),
@@ -751,6 +900,68 @@ export function validateContent(content) {
       requiredLine(item?.title, `equipment.${key}.${index}.title`, `${label} ${index + 1} · título`, LIMITS.itemTitle);
       optionalText(item?.detail, `equipment.${key}.${index}.detail`, `${label} ${index + 1} · detalle`, LIMITS.itemDetail);
     });
+  }
+
+  if (c.videos !== undefined && listError(c.videos, "videos", "Videos de YouTube")) {
+    c.videos.forEach((item, index) => {
+      const hasAny = Boolean(text(item?.title) || text(item?.link));
+      if (!hasAny) return;
+      const label = `Video ${index + 1}`;
+      if (!youtubeVideoId(item?.link)) {
+        add(`videos.${index}.link`, `${label}: pegá un enlace HTTPS de YouTube (youtu.be, /shorts/, watch?v= o /embed/) o dejá la fila vacía.`);
+      }
+      optionalText(item?.title, `videos.${index}.title`, `${label} · título`, LIMITS.videoTitle);
+    });
+  }
+
+  if (c.availability !== undefined) {
+    const prices = c.availability?.prices;
+    if (!Array.isArray(prices)) {
+      add("availability.prices", "Precios: la lista no es válida.");
+    } else {
+      if (prices.length > LIMITS.maxPriceRows) add("availability.prices", `Precios: admitimos hasta ${LIMITS.maxPriceRows} tarifas.`);
+      prices.forEach((item, index) => {
+        const hasAny = Boolean(text(item?.period) || text(item?.amount) || text(item?.note));
+        if (!hasAny) return;
+        const label = `Tarifa ${index + 1}`;
+        requiredLine(item?.period, `availability.prices.${index}.period`, `${label} · período`, LIMITS.pricePeriod);
+        requiredLine(item?.amount, `availability.prices.${index}.amount`, `${label} · precio`, LIMITS.priceAmount);
+        optionalText(item?.note, `availability.prices.${index}.note`, `${label} · nota`, LIMITS.priceNote);
+      });
+    }
+
+    const ranges = c.availability?.ranges;
+    if (!Array.isArray(ranges)) {
+      add("availability.ranges", "Disponibilidad: la lista no es válida.");
+    } else {
+      if (ranges.length > LIMITS.maxAvailabilityRanges) add("availability.ranges", `Disponibilidad: admitimos hasta ${LIMITS.maxAvailabilityRanges} rangos.`);
+      const validRanges = [];
+      ranges.forEach((item, index) => {
+        const start = text(item?.start);
+        const end = text(item?.end);
+        const note = text(item?.note);
+        const status = item?.status;
+        if (!start && !end && !note) return;
+        const label = `Rango ${index + 1}`;
+        const startOk = isValidIsoDate(start);
+        const endOk = isValidIsoDate(end);
+        if (!startOk) add(`availability.ranges.${index}.start`, `${label}: elegí una fecha de inicio válida.`);
+        if (!endOk) add(`availability.ranges.${index}.end`, `${label}: elegí una fecha de fin válida.`);
+        if (startOk && endOk && start > end) add(`availability.ranges.${index}.start`, `${label}: la fecha de inicio no puede ser posterior a la de fin.`);
+        if (!AVAILABILITY_STATUS_IDS.includes(status)) add(`availability.ranges.${index}.status`, `${label}: elegí “Disponible” u “Ocupado”.`);
+        optionalText(note, `availability.ranges.${index}.note`, `${label} · nota`, LIMITS.availabilityNote);
+        if (startOk && endOk && start <= end && AVAILABILITY_STATUS_IDS.includes(status)) validRanges.push({ index, start, end });
+      });
+      for (let i = 0; i < validRanges.length; i += 1) {
+        for (let j = i + 1; j < validRanges.length; j += 1) {
+          const a = validRanges[i];
+          const b = validRanges[j];
+          if (a.start <= b.end && b.start <= a.end) {
+            add(`availability.ranges.${b.index}.start`, `Rango ${b.index + 1}: sus fechas se superponen con el rango ${a.index + 1}.`);
+          }
+        }
+      }
+    }
   }
 
   requiredLine(c.location?.title, "location.title", "Título de ubicación", LIMITS.locationTitle);
